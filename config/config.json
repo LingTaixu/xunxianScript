@@ -1,0 +1,320 @@
+{
+    "settings":  {
+                     "run_mode":  "single",
+                     "run_count":  1,
+                     "round_wait_ms":  5000,
+                     "tab_interval_ms":  1000,
+                     "skill_interval_ms":  200,
+                     "skill_keys":  [
+                                        "4",
+                                        "3",
+                                        "2",
+                                        "1"
+                                    ],
+                     "z_key":  "z",
+                     "z_interval_ms":  100,
+                     "key_hold_ms":  30,
+                     "teleport_key":  "0",
+                     "battle_check_interval_ms":  300,
+                     "battle_timeout_ms":  1800000,
+                     "map_load_timeout_ms":  30000,
+                     "npc_find_timeout_ms":  30000,
+                     "max_retry":  3,
+                     "respect_focus":  true,
+                     "log_combat_keys":  false,
+                     "save_error_screenshot":  true,
+                     "ocr_enabled":  true,
+                     "ocr_runtime_dir":  "",
+                     "ocr_interval_ms":  500,
+                     "hotkey_start":  "F8",
+                     "hotkey_pause":  "F9",
+                     "hotkey_stop":  "F10",
+                     "hotkey_emergency":  "F11",
+                     "npc_click_point":  {
+                                             "x":  961,
+                                             "y":  294,
+                                             "delay_ms":  1500
+                                         },
+                     "combat_click_point":  {
+                                                "x":  908,
+                                                "y":  273,
+                                                "delay_ms":  1200
+                                            },
+                     "auto_resume":  true
+                 },
+    "assets":  [
+                   {
+                       "key":  "menu",
+                       "name":  "右上角功能图标",
+                       "images":  [
+                                      "01_menu.png"
+                                  ],
+                       "method":  "template",
+                       "threshold":  0.85,
+                       "grayscale":  false,
+                       "roi":  null,
+                       "offset_x":  0,
+                       "offset_y":  0,
+                       "click_type":  "left",
+                       "click_wait_ms":  600,
+                       "interval_ms":  200,
+                       "timeout_ms":  8000,
+                       "max_retry":  3,
+                       "ocr_text":  "",
+                       "ocr_match":  "fuzzy",
+                       "ocr_fuzzy":  0.75
+                   },
+                   {
+                       "key":  "dungeon",
+                       "name":  "转生副本选项",
+                       "images":  [
+                                      "02_dungeon.png"
+                                  ],
+                       "method":  "template",
+                       "threshold":  0.85,
+                       "grayscale":  false,
+                       "roi":  null,
+                       "offset_x":  0,
+                       "offset_y":  0,
+                       "click_type":  "left",
+                       "click_wait_ms":  800,
+                       "interval_ms":  200,
+                       "timeout_ms":  10000,
+                       "max_retry":  3,
+                       "ocr_text":  "",
+                       "ocr_match":  "fuzzy",
+                       "ocr_fuzzy":  0.75
+                   },
+                   {
+                       "key":  "enter",
+                       "name":  "进入按钮",
+                       "images":  [
+                                      "03_enter.png"
+                                  ],
+                       "method":  "template",
+                       "threshold":  0.85,
+                       "grayscale":  false,
+                       "roi":  null,
+                       "offset_x":  0,
+                       "offset_y":  0,
+                       "click_type":  "left",
+                       "click_wait_ms":  1500,
+                       "interval_ms":  200,
+                       "timeout_ms":  10000,
+                       "max_retry":  3,
+                       "ocr_text":  "",
+                       "ocr_match":  "fuzzy",
+                       "ocr_fuzzy":  0.75
+                   },
+                   {
+                       "key":  "map",
+                       "name":  "副本地图特征",
+                       "images":  [
+                                      "04_map.png"
+                                  ],
+                       "method":  "template",
+                       "threshold":  0.85,
+                       "grayscale":  false,
+                       "roi":  null,
+                       "offset_x":  0,
+                       "offset_y":  0,
+                       "click_type":  "left",
+                       "click_wait_ms":  600,
+                       "interval_ms":  200,
+                       "timeout_ms":  30000,
+                       "max_retry":  3,
+                       "ocr_text":  "",
+                       "ocr_match":  "fuzzy",
+                       "ocr_fuzzy":  0.75
+                   },
+                   {
+                       "key":  "npc",
+                       "name":  "封魔台挑战仙官",
+                       "images":  [
+                                      "05_npc_ref.png"
+                                  ],
+                       "method":  "ocr",
+                       "threshold":  0.85,
+                       "grayscale":  false,
+                       "roi":  null,
+                       "offset_x":  0,
+                       "offset_y":  40,
+                       "click_type":  "left",
+                       "click_wait_ms":  600,
+                       "interval_ms":  200,
+                       "timeout_ms":  60000,
+                       "max_retry":  3,
+                       "ocr_text":  "挑战仙官",
+                       "ocr_match":  "fuzzy",
+                       "ocr_fuzzy":  0.7
+                   },
+                   {
+                       "key":  "start",
+                       "name":  "全部就绪，开启挑战",
+                       "images":  [
+                                      "06_start.png"
+                                  ],
+                       "method":  "ocr",
+                       "threshold":  0.85,
+                       "grayscale":  false,
+                       "roi":  null,
+                       "offset_x":  0,
+                       "offset_y":  0,
+                       "click_type":  "left",
+                       "click_wait_ms":  1200,
+                       "interval_ms":  200,
+                       "timeout_ms":  10000,
+                       "max_retry":  3,
+                       "ocr_text":  "全部就绪",
+                       "ocr_match":  "fuzzy",
+                       "ocr_fuzzy":  0.75
+                   },
+                   {
+                       "key":  "battle",
+                       "name":  "战斗开始标志",
+                       "images":  [
+                                      "07_battle.png"
+                                  ],
+                       "method":  "ocr",
+                       "threshold":  0.85,
+                       "grayscale":  false,
+                       "roi":  null,
+                       "offset_x":  0,
+                       "offset_y":  0,
+                       "click_type":  "left",
+                       "click_wait_ms":  600,
+                       "interval_ms":  200,
+                       "timeout_ms":  10000,
+                       "max_retry":  3,
+                       "ocr_text":  "挑战已开始",
+                       "ocr_match":  "fuzzy",
+                       "ocr_fuzzy":  0.75
+                   },
+                   {
+                       "key":  "finish",
+                       "name":  "副本完成标志",
+                       "images":  [
+                                      "08_finish.png"
+                                  ],
+                       "method":  "ocr",
+                       "threshold":  0.8,
+                       "grayscale":  false,
+                       "roi":  null,
+                       "offset_x":  0,
+                       "offset_y":  0,
+                       "click_type":  "left",
+                       "click_wait_ms":  600,
+                       "interval_ms":  200,
+                       "timeout_ms":  0,
+                       "max_retry":  3,
+                       "ocr_text":  "100转证明",
+                       "ocr_match":  "fuzzy",
+                       "ocr_fuzzy":  0.75
+                   },
+                   {
+                       "key":  "teleport",
+                       "name":  "传送界面特征",
+                       "images":  [
+                                      "09_teleport.png"
+                                  ],
+                       "method":  "template",
+                       "threshold":  0.85,
+                       "grayscale":  false,
+                       "roi":  null,
+                       "offset_x":  0,
+                       "offset_y":  0,
+                       "click_type":  "left",
+                       "click_wait_ms":  600,
+                       "interval_ms":  200,
+                       "timeout_ms":  10000,
+                       "max_retry":  3,
+                       "ocr_text":  "",
+                       "ocr_match":  "fuzzy",
+                       "ocr_fuzzy":  0.75
+                   },
+                   {
+                       "key":  "vip",
+                       "name":  "桃源村【VIP】",
+                       "images":  [
+                                      "10_vip.png"
+                                  ],
+                       "method":  "template",
+                       "threshold":  0.85,
+                       "grayscale":  false,
+                       "roi":  null,
+                       "offset_x":  0,
+                       "offset_y":  0,
+                       "click_type":  "left",
+                       "click_wait_ms":  500,
+                       "interval_ms":  200,
+                       "timeout_ms":  10000,
+                       "max_retry":  3,
+                       "ocr_text":  "",
+                       "ocr_match":  "fuzzy",
+                       "ocr_fuzzy":  0.75
+                   },
+                   {
+                       "key":  "depart",
+                       "name":  "出发按钮",
+                       "images":  [
+                                      "11_depart.png"
+                                  ],
+                       "method":  "template",
+                       "threshold":  0.85,
+                       "grayscale":  false,
+                       "roi":  null,
+                       "offset_x":  0,
+                       "offset_y":  0,
+                       "click_type":  "left",
+                       "click_wait_ms":  1500,
+                       "interval_ms":  200,
+                       "timeout_ms":  10000,
+                       "max_retry":  3,
+                       "ocr_text":  "",
+                       "ocr_match":  "fuzzy",
+                       "ocr_fuzzy":  0.75
+                   },
+                   {
+                       "key":  "home",
+                       "name":  "桃源村地图特征",
+                       "images":  [
+                                      "12_home.png"
+                                  ],
+                       "method":  "template",
+                       "threshold":  0.85,
+                       "grayscale":  false,
+                       "roi":  null,
+                       "offset_x":  0,
+                       "offset_y":  0,
+                       "click_type":  "left",
+                       "click_wait_ms":  600,
+                       "interval_ms":  200,
+                       "timeout_ms":  30000,
+                       "max_retry":  3,
+                       "ocr_text":  "",
+                       "ocr_match":  "fuzzy",
+                       "ocr_fuzzy":  0.75
+                   },
+                   {
+                       "key":  "boss",
+                       "name":  "BOSS 目标框",
+                       "images":  [
+                                      "boss名称.png"
+                                  ],
+                       "method":  "template",
+                       "threshold":  0.8,
+                       "grayscale":  false,
+                       "roi":  null,
+                       "offset_x":  0,
+                       "offset_y":  0,
+                       "click_type":  "left",
+                       "click_wait_ms":  600,
+                       "interval_ms":  200,
+                       "timeout_ms":  0,
+                       "max_retry":  3,
+                       "ocr_text":  "",
+                       "ocr_match":  "fuzzy",
+                       "ocr_fuzzy":  0.75
+                   }
+               ]
+}

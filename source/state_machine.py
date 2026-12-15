@@ -1,0 +1,507 @@
+"""副本流程有限状态机。
+
+阶段顺序：
+    打开功能菜单 -> 点击「转生副本」-> 点击「进入」-> 等待地图加载
+    -> 移动到 NPC -> 点击 NPC -> 点击「全部就绪，开启挑战」-> 自动战斗
+    -> 按 0 打开传送 -> 选择桃源村【VIP】-> 点击「出发」-> 等待返回桃源村
+
+每一步都通过识图确认，不使用固定延迟推进整体流程。
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import threading
+import time
+from dataclasses import dataclass
+from enum import Enum
+from typing import Callable
+
+import window_manager
+from capture import CaptureResult, ScreenCapturer
+from combat import CombatScheduler
+from config_manager import AppConfig, AssetConfig
+from exception_handler import (
+    AbortRequested,
+    AssetMissingError,
+    ExceptionHandler,
+    FocusLostError,
+    StepTimeoutError,
+    WindowLostError,
+)
+from image_matcher import ImageMatcher, MatchResult
+from input_controller import InputController
+from navigation import Navigation
+from ocr_engine import AssetRecognizer
+
+_BOSS_LEVEL_RE = re.compile(r"(?:lv\.?\s*)?(\d{1,3})\s*[级級]", re.IGNORECASE)
+
+
+def _parse_boss_level(text: str) -> int | None:
+    """从「96级BOSS」「96级」这类文字里取出等级，超出 1-100 视为不是目标框。"""
+    match = _BOSS_LEVEL_RE.search(text or "")
+    if not match:
+        return None
+    level = int(match.group(1))
+    return level if 1 <= level <= 100 else None
+
+
+class Stage(Enum):
+    IDLE = "空闲"
+    OPEN_MENU = "打开功能菜单"
+    CLICK_DUNGEON = "点击转生副本"
+    CLICK_ENTER = "点击进入按钮"
+    WAIT_MAP = "等待副本地图加载"
+    MOVE_NPC = "移动到挑战仙官"
+    CLICK_NPC = "点击挑战仙官"
+    CLICK_START = "开启挑战"
+    MOVE_COMBAT = "移动到刷怪点"
+    WAIT_BATTLE = "等待战斗开始"
+    BATTLE = "自动战斗"
+    TELEPORT = "打开传送界面"
+    SELECT_VIP = "选择桃源村"
+    CLICK_DEPART = "点击出发"
+    WAIT_HOME = "等待返回桃源村"
+    ROUND_DONE = "本轮完成"
+
+
+@dataclass
+class BotContext:
+    hwnd: int
+    config: AppConfig
+    capturer: ScreenCapturer
+    matcher: ImageMatcher
+    recognizer: AssetRecognizer
+    input_ctrl: InputController
+    navigator: Navigation
+    handler: ExceptionHandler
+    logger: logging.Logger
+    stop_event: threading.Event
+    pause_event: threading.Event
+    on_stage: Callable[[Stage], None] | None = None
+
+
+class DungeonStateMachine:
+    def __init__(self, ctx: BotContext) -> None:
+        self.ctx = ctx
+        self.stage = Stage.IDLE
+        self._resume = False
+        self._focus_warned = False
+        self._focus_wait = 0.0
+        self._boss_cache: tuple[float, bool, str] = (0.0, False, "")
+
+    # ---------- 对外接口 ----------
+    def run_round(self, start: Stage = Stage.OPEN_MENU) -> None:
+        """执行一轮副本流程，任何失败都会抛出对应异常。
+
+        start 用于失败后从当前阶段重试，重试前状态机会重新截图确认画面。
+        """
+        self._resume = False
+        for stage, handler in self._sequence():
+            if stage == start:
+                self._resume = True
+            if not self._resume:
+                continue
+            handler()
+        self._resume = False
+        self._set_stage(Stage.ROUND_DONE)
+
+    def _sequence(self):
+        return [
+            (Stage.OPEN_MENU, self._stage_open_menu),
+            (Stage.CLICK_DUNGEON, self._stage_click_dungeon),
+            (Stage.CLICK_ENTER, self._stage_click_enter),
+            (Stage.WAIT_MAP, self._stage_wait_map),
+            (Stage.MOVE_NPC, self._stage_move_npc),
+            (Stage.CLICK_NPC, self._stage_click_npc),
+            (Stage.CLICK_START, self._stage_click_start),
+            (Stage.MOVE_COMBAT, self._stage_move_combat),
+            (Stage.WAIT_BATTLE, self._stage_wait_battle),
+            (Stage.BATTLE, self._stage_battle),
+            (Stage.TELEPORT, self._stage_teleport),
+            (Stage.SELECT_VIP, self._stage_select_vip),
+            (Stage.CLICK_DEPART, self._stage_depart),
+            (Stage.WAIT_HOME, self._stage_wait_home),
+        ]
+
+    def detect_stage(self) -> tuple[Stage, str]:
+        """识别当前画面进行到哪一步，用于中断后从该步骤继续。
+
+        顺序按“越靠后的阶段越先判断”，避免在副本里误判成村里。
+        """
+        capture = self._capture()
+        finish, finish_detail = self._finish_confirmed(capture)
+        in_dungeon = self._match("map", capture).found
+
+        if in_dungeon:
+            # 只有确认在副本内，完成标志才可信，避免在村里被聊天残留带跑
+            if finish:
+                return Stage.TELEPORT, finish_detail
+            if finish_detail.startswith("FINISH_TEXT"):
+                return Stage.BATTLE, finish_detail.split("：", 1)[-1]
+            start = self._match("start", capture)
+            if start.found:
+                return Stage.CLICK_START, f"挑战对话框已打开（{start.describe()}）"
+            alive, detail = self._boss_alive(capture)
+            if alive:
+                return Stage.BATTLE, f"已在副本内且 BOSS 可打（{detail}）"
+            return Stage.MOVE_NPC, f"已在副本内但未见可打的 BOSS（{detail}），先走到 NPC 再开启挑战"
+
+        checks = [
+            ("vip", Stage.SELECT_VIP, "传送列表已可见"),
+            ("teleport", Stage.SELECT_VIP, "传送界面已打开"),
+            ("home", Stage.OPEN_MENU, "已在桃源村"),
+        ]
+        for key, stage, label in checks:
+            result = self._match(key, capture)
+            if result.found:
+                return stage, f"{label}（{result.describe()}）"
+
+        return Stage.OPEN_MENU, "未识别到已知界面，按从头开始"
+
+    def _finish_confirmed(self, capture: CaptureResult) -> tuple[bool, str]:
+        """判定副本是否真的完成：出现完成文字，且 BOSS 已经不可打。
+
+        聊天框会残留历史「您获得了物品：[100转证明]」，只靠文字会在战斗中
+        误判，所以必须同时确认 BOSS 血条不再是绿色。
+        """
+        result = self._match("finish", capture)
+        if not result.found:
+            return False, ""
+        alive, detail = self._boss_alive(capture, max_age=1.5)
+        if alive:
+            return False, f"FINISH_TEXT：识别到完成文字但 BOSS 仍可打（{detail}），忽略本次"
+        return True, f"已出现副本完成标志（{result.describe()}；{detail}）"
+
+    def _boss_alive(self, capture: CaptureResult, max_age: float = 0.0) -> tuple[bool, str]:
+        """判断是否已有可打的 BOSS：等级文字 1-100 + 名称下方血条为绿色。
+
+        max_age > 0 时复用该秒数内的结果，避免战斗循环里反复 OCR。
+        """
+        now = time.monotonic()
+        cached_at, cached_alive, cached_detail = self._boss_cache
+        if max_age > 0 and now - cached_at <= max_age:
+            return cached_alive, cached_detail
+
+        alive, detail = self._scan_boss(capture)
+        if not alive and "未识别到" in detail:
+            # 目标框刚出现/特效遮挡时可能漏读，隔一点时间再补两次
+            for _ in range(2):
+                self._sleep(0.25)
+                capture = self._capture()
+                alive, detail = self._scan_boss(capture)
+                if alive or "未识别到" not in detail:
+                    break
+        self._boss_cache = (time.monotonic(), alive, detail)
+        return alive, detail
+
+    def _scan_boss(self, capture: CaptureResult) -> tuple[bool, str]:
+        try:
+            items = self.ctx.recognizer.texts(capture.image)
+        except Exception as exc:
+            # OCR 不可用时退回参考模板（boss名称.png）兜底
+            fallback = self._match("boss", capture)
+            if fallback.found:
+                return True, f"OCR 不可用（{exc}），模板命中 BOSS 目标框"
+            return False, f"OCR 不可用（{exc}），且模板未命中"
+
+        for item in items:
+            level = _parse_boss_level(item.text)
+            if level is None:
+                continue
+            ratio = self._green_ratio(capture.image, item)
+            if ratio >= 0.25:
+                return True, f"识别到「{item.text}」，血条绿色占比 {ratio:.0%}"
+            return False, f"识别到「{item.text}」，血条绿色占比仅 {ratio:.0%}（未开始或已死亡）"
+        return False, "未识别到 1-100 级的 BOSS 名称"
+
+    @staticmethod
+    def _green_ratio(image, item) -> float:
+        """统计文字框下方区域的绿色像素占比，作为血条颜色判据。
+
+        血条在名字下方，但间隔可能有几个像素的浮动，因此在下方 40 像素内
+        逐条扫描取最大值，避免取样位置偏一点就判成“没血条”。
+        """
+        height, width = image.shape[:2]
+        x0 = min(max(item.left - 60, 0), width - 1)
+        x1 = min(max(item.right + 240, x0 + 40), width)
+        best = 0.0
+        for offset in range(2, 40, 4):
+            y0 = min(max(item.bottom + offset, 0), height - 1)
+            y1 = min(y0 + 8, height)
+            region = image[y0:y1, x0:x1]
+            if region.size == 0:
+                continue
+            blue = region[..., 0].astype("int16")
+            green = region[..., 1].astype("int16")
+            red = region[..., 2].astype("int16")
+            mask = (green > 90) & (green > red + 30) & (green > blue + 30)
+            best = max(best, float(mask.mean()))
+        return best
+
+    # ---------- 各阶段 ----------
+    def _stage_open_menu(self) -> None:
+        self._set_stage(Stage.OPEN_MENU)
+        self._wait_asset("menu", click=True)
+
+    def _stage_click_dungeon(self) -> None:
+        self._set_stage(Stage.CLICK_DUNGEON)
+        self._wait_asset("dungeon", click=True, timeout_ms=8000)
+
+    def _stage_click_enter(self) -> None:
+        self._set_stage(Stage.CLICK_ENTER)
+        self._wait_asset("enter", click=True, timeout_ms=10000)
+
+    def _stage_wait_map(self) -> None:
+        self._set_stage(Stage.WAIT_MAP)
+        self._wait_asset("map", click=False, timeout_ms=self._settings.map_load_timeout_ms)
+
+    def _stage_move_npc(self) -> None:
+        self._set_stage(Stage.MOVE_NPC)
+        asset = self._require_asset("npc")
+        point = self._settings.npc_click_point or {}
+        attempts = 3
+        for attempt in range(1, attempts + 1):
+            if self._click_point(point, "NPC 旁边"):
+                self._sleep(max(0.2, int(point.get("delay_ms", 1500)) / 1000.0))
+            elif attempt == 1:
+                self._log("未设置「NPC 旁边」坐标，直接在原地识别 NPC（可在参数设置中抓取坐标）")
+            # 点击附近后再识图确认 NPC 名字，避免走到位置就盲点
+            try:
+                self._wait_asset("npc", click=False, timeout_ms=self._settings.npc_find_timeout_ms)
+                self._log(f"已确认「{asset.name}」位置")
+                return
+            except StepTimeoutError:
+                if attempt >= attempts or not point.get("x"):
+                    raise
+                self._log(f"未识别到「{asset.name}」，重新点击「NPC 旁边」坐标后再找一次")
+
+    def _stage_click_npc(self) -> None:
+        self._set_stage(Stage.CLICK_NPC)
+        self._wait_asset("npc", click=True, timeout_ms=6000)
+        self._sleep(0.4)
+
+    def _stage_click_start(self) -> None:
+        self._set_stage(Stage.CLICK_START)
+        self._wait_asset("start", click=True, timeout_ms=10000)
+
+    def _stage_move_combat(self) -> None:
+        self._set_stage(Stage.MOVE_COMBAT)
+        point = self._settings.combat_click_point or {}
+        if self._click_point(point, "刷怪点"):
+            self._sleep(max(0.2, int(point.get("delay_ms", 1200)) / 1000.0))
+        else:
+            self._log("未设置「刷怪点」坐标，开启挑战后原地开始战斗（可在参数设置中抓取坐标）")
+
+    def _stage_wait_battle(self) -> None:
+        self._set_stage(Stage.WAIT_BATTLE)
+        asset = self.ctx.config.get("battle")
+        if asset is None or not asset.is_available():
+            self._log("战斗开始标志素材缺失，直接进入战斗阶段")
+            self._sleep(1.0)
+            return
+        try:
+            self._wait_asset("battle", click=False, timeout_ms=asset.timeout_ms or 8000)
+        except StepTimeoutError:
+            self._log("未识别到战斗开始标志，继续执行自动战斗")
+
+    def _stage_battle(self) -> None:
+        self._set_stage(Stage.BATTLE)
+        settings = self._settings
+        combat = CombatScheduler(
+            self.ctx.input_ctrl,
+            tab_interval_ms=settings.tab_interval_ms,
+            skill_interval_ms=settings.skill_interval_ms,
+            skill_keys=list(settings.skill_keys),
+            z_key=settings.z_key,
+            z_interval_ms=settings.z_interval_ms,
+            key_hold_ms=settings.key_hold_ms,
+        )
+        deadline = time.monotonic() + settings.battle_timeout_ms / 1000.0
+        self._log(
+            f"开始自动战斗：Tab {settings.tab_interval_ms}ms / "
+            f"技能 {settings.skill_interval_ms}ms / Z {settings.z_interval_ms}ms，"
+            f"超时 {settings.battle_timeout_ms / 1000:.0f}s"
+        )
+        combat.start()
+        battle_started = time.monotonic()
+        min_finish_seconds = 15.0  # 刚开挑战不可能秒完成，防止聊天残留文字导致提前结束
+        try:
+            while True:
+                if self.ctx.pause_event.is_set():
+                    combat.stop()
+                    self._log("战斗已暂停，等待继续")
+                    self._check_abort()
+                    self._log("战斗已继续")
+                    combat.start()
+                self._check_abort()
+                capture = self._capture()
+                if time.monotonic() - battle_started >= min_finish_seconds:
+                    finish, detail = self._finish_confirmed(capture)
+                    if finish:
+                        self._log(f"检测到副本完成标志：{detail}")
+                        combat.stop()
+                        self._log(
+                            f"战斗按键统计：Tab {combat.counts['tab']} 次，"
+                            f"技能 {combat.counts['skill']} 次，Z {combat.counts['z']} 次"
+                        )
+                        return
+                if time.monotonic() >= deadline:
+                    raise StepTimeoutError(
+                        f"战斗超时（{settings.battle_timeout_ms / 1000:.0f} 秒）"
+                    )
+                self._sleep(settings.battle_check_interval_ms / 1000.0)
+        finally:
+            combat.stop()
+            self.ctx.input_ctrl.release_all()
+
+    def _stage_teleport(self) -> None:
+        self._set_stage(Stage.TELEPORT)
+        key = self._settings.teleport_key or "0"
+        self._log(f"按下 {key} 打开传送界面")
+        self.ctx.input_ctrl.press(key, self._settings.key_hold_ms)
+        teleport = self.ctx.config.get("teleport")
+        if teleport is not None and teleport.is_available():
+            try:
+                self._wait_asset("teleport", click=False, timeout_ms=4000)
+            except StepTimeoutError:
+                self._log("未能通过整图确认传送界面，改为通过桃源村列表项判断")
+
+    def _stage_select_vip(self) -> None:
+        self._set_stage(Stage.SELECT_VIP)
+        self._wait_asset("vip", click=True, timeout_ms=self._settings.map_load_timeout_ms)
+
+    def _stage_depart(self) -> None:
+        self._set_stage(Stage.CLICK_DEPART)
+        self._wait_asset("depart", click=True, timeout_ms=10000)
+
+    def _stage_wait_home(self) -> None:
+        self._set_stage(Stage.WAIT_HOME)
+        self._wait_asset("home", click=False, timeout_ms=self._settings.map_load_timeout_ms)
+
+    # ---------- 公共工具 ----------
+    @property
+    def _settings(self):
+        return self.ctx.config.settings
+
+    def _asset(self, key: str) -> AssetConfig:
+        asset = self.ctx.config.get(key)
+        if asset is None:
+            raise AssetMissingError(f"{key} 未在配置中定义")
+        return asset
+
+    def _require_asset(self, key: str) -> AssetConfig:
+        asset = self._asset(key)
+        if not asset.is_available():
+            missing = "、".join(asset.missing_images()) or "未配置图片"
+            raise AssetMissingError(f"{asset.name}：{missing}")
+        return asset
+
+    def _match(self, key: str, capture: CaptureResult) -> MatchResult:
+        asset = self.ctx.config.get(key)
+        if asset is None or not asset.is_available():
+            return MatchResult(key=key, found=False, message="素材缺失")
+        return self.ctx.recognizer.match(capture.image, asset)
+
+    def _wait_asset(
+        self,
+        key: str,
+        click: bool = True,
+        timeout_ms: int | None = None,
+    ) -> MatchResult:
+        asset = self._require_asset(key)
+        limit = asset.timeout_ms if timeout_ms is None else timeout_ms
+        # OCR 素材判定用的是 ocr_fuzzy，日志里也按它打印，避免和模板阈值混淆
+        threshold = asset.ocr_fuzzy if asset.method == "ocr" else asset.threshold
+        deadline = time.monotonic() + max(0.2, limit / 1000.0)
+        last = MatchResult(key=key)
+        while True:
+            self._check_abort()
+            capture = self._capture()
+            if self._focus_wait:
+                # 等窗口回到前台的时间不算进识别超时，否则实测会被吞掉 20 多秒
+                deadline += self._focus_wait
+                self._focus_wait = 0.0
+            last = self.ctx.recognizer.match(capture.image, asset)
+            if last.found:
+                self._log(f"识别到「{asset.name}」 {last.describe()}")
+                if click:
+                    self.ctx.navigator.click_match(self.ctx.hwnd, asset, last)
+                    self._sleep(asset.click_wait_ms / 1000.0)
+                return last
+            if time.monotonic() >= deadline:
+                detail = f"；{last.message}" if last.message else ""
+                raise StepTimeoutError(
+                    f"等待「{asset.name}」超时（{limit / 1000:.1f}s，"
+                    f"最高相似度 {last.score:.3f}，阈值 {threshold:.2f}{detail}）"
+                )
+            self._sleep(max(0.05, asset.interval_ms / 1000.0))
+
+    def _capture(self) -> CaptureResult:
+        self._ensure_window()
+        try:
+            return self.ctx.capturer.capture(self.ctx.hwnd)
+        except Exception as exc:
+            raise WindowLostError(str(exc)) from exc
+
+    def _ensure_window(self) -> None:
+        if not window_manager.is_alive(self.ctx.hwnd):
+            raise WindowLostError("游戏窗口已关闭")
+        if self._settings.respect_focus and not window_manager.is_foreground(self.ctx.hwnd):
+            if not self._focus_warned:
+                self._focus_warned = True
+                self._log("游戏窗口不在前台，已暂停键鼠操作，等待窗口激活")
+            started = time.monotonic()
+            deadline = started + 30.0
+            while not window_manager.is_foreground(self.ctx.hwnd):
+                self._check_abort()
+                if time.monotonic() >= deadline:
+                    self._focus_wait += time.monotonic() - started
+                    raise FocusLostError("游戏窗口长时间未激活")
+                time.sleep(0.2)
+            self._focus_wait += time.monotonic() - started
+        self._focus_warned = False
+
+    def _click_point(self, point: dict, label: str) -> bool:
+        """点击配置里的客户区坐标；未设置（0,0）时返回 False。"""
+        try:
+            client_x = int(point.get("x", 0))
+            client_y = int(point.get("y", 0))
+        except (TypeError, ValueError):
+            return False
+        if client_x <= 0 and client_y <= 0:
+            return False
+        # 窗口不在前台时点击可能落到别的窗口上，导致角色没走动、NPC 名字不出现
+        self._ensure_window()
+        self.ctx.navigator.click_client(self.ctx.hwnd, client_x, client_y)
+        self._log(f"点击{label} 客户区({client_x},{client_y})")
+        return True
+
+    def _check_abort(self) -> None:
+        if self.ctx.stop_event.is_set():
+            raise AbortRequested("用户已停止")
+        self._wait_resume()
+
+    def _wait_resume(self) -> None:
+        while self.ctx.pause_event.is_set():
+            if self.ctx.stop_event.is_set():
+                raise AbortRequested("用户已停止")
+            time.sleep(0.1)
+
+    def _sleep(self, seconds: float) -> None:
+        end = time.monotonic() + max(0.0, seconds)
+        while True:
+            self._check_abort()
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return
+            time.sleep(min(0.05, remaining))
+
+    def _set_stage(self, stage: Stage) -> None:
+        self.stage = stage
+        if self.ctx.on_stage:
+            self.ctx.on_stage(stage)
+
+    def _log(self, message: str) -> None:
+        self.ctx.logger.info("[%s] %s", self.stage.value, message)

@@ -1,0 +1,20 @@
+# 打包与构建产物（可由 build.bat 重新生成，体积数百 MB）
+build/
+dist/
+*.spec
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# 运行期产物
+logs/
+screenshots/
+
+# 系统/编辑器文件
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
