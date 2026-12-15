@@ -19,7 +19,8 @@ from enum import Enum
 from typing import Callable
 
 import window_manager
-from capture import CaptureResult, ScreenCapturer
+from app_paths import SCREENSHOTS_DIR
+from capture import CaptureResult, ScreenCapturer, save_image
 from combat import CombatScheduler
 from config_manager import AppConfig, AssetConfig
 from exception_handler import (
@@ -280,6 +281,7 @@ class DungeonStateMachine:
         if base_x <= 0 and base_y <= 0:
             self._log("未设置「NPC 旁边」坐标，直接在原地识别 NPC（可在参数设置中抓取坐标）")
             self._wait_asset("npc", click=False, timeout_ms=self._settings.npc_find_timeout_ms)
+            self._snapshot("ok")
             return
 
         # 透视投影下“远近”只体现在屏幕竖直方向，抓点有偏差时先上下补偿各试一次
@@ -294,6 +296,7 @@ class DungeonStateMachine:
             try:
                 self._wait_asset("npc", click=False, timeout_ms=short_ms)
                 self._log(f"已确认「{asset.name}」位置")
+                self._snapshot("ok")
                 return
             except StepTimeoutError:
                 continue
@@ -304,8 +307,38 @@ class DungeonStateMachine:
             f"{self._settings.npc_find_timeout_ms / 1000:.0f} 秒"
         )
         click_at(0)
-        self._wait_asset("npc", click=False, timeout_ms=self._settings.npc_find_timeout_ms)
+        try:
+            self._wait_asset("npc", click=False, timeout_ms=self._settings.npc_find_timeout_ms)
+        except StepTimeoutError:
+            # 失败时留下现场：截图 + 画面全部文字，便于和成功帧对比
+            self._snapshot("fail")
+            raise
         self._log(f"已确认「{asset.name}」位置")
+        self._snapshot("ok")
+
+    def _snapshot(self, kind: str) -> None:
+        """保存当前画面并打印 OCR 全部文字。
+
+        kind=ok 表示已识别到 NPC，kind=fail 表示没识别到；两张图放在一起
+        就能看出差距（名字是否在画面、位置、是否被遮挡）。
+        """
+        try:
+            capture = self._capture()
+        except Exception as exc:
+            self._log(f"诊断截图失败：{exc}")
+            return
+        path = SCREENSHOTS_DIR / f"npc_{kind}_{time.strftime('%Y%m%d_%H%M%S')}.png"
+        try:
+            save_image(capture.image, path)
+            self._log(f"诊断截图已保存：screenshots\\{path.name}")
+        except Exception as exc:
+            self._log(f"诊断截图保存失败：{exc}")
+        try:
+            texts = [item.text for item in self.ctx.recognizer.texts(capture.image)]
+        except Exception as exc:
+            self._log(f"诊断 OCR 失败：{exc}")
+            return
+        self._log(f"诊断：画面文字共 {len(texts)} 段 → {' / '.join(texts) if texts else '无'}")
 
     def _stage_click_npc(self) -> None:
         """点 NPC 名字本身，并确认挑战对话框真的弹出来了。
