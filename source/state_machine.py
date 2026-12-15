@@ -261,21 +261,51 @@ class DungeonStateMachine:
         self._set_stage(Stage.MOVE_NPC)
         asset = self._require_asset("npc")
         point = self._settings.npc_click_point or {}
-        attempts = 3
-        for attempt in range(1, attempts + 1):
-            if self._click_point(point, "NPC 旁边"):
-                self._sleep(max(0.2, int(point.get("delay_ms", 1500)) / 1000.0))
-            elif attempt == 1:
-                self._log("未设置「NPC 旁边」坐标，直接在原地识别 NPC（可在参数设置中抓取坐标）")
-            # 点击附近后再识图确认 NPC 名字，避免走到位置就盲点
+        try:
+            base_x = int(point.get("x", 0) or 0)
+            base_y = int(point.get("y", 0) or 0)
+            delay = max(0.2, int(point.get("delay_ms", 1500) or 1500) / 1000.0)
+        except (TypeError, ValueError):
+            base_x = base_y = 0
+            delay = 1.5
+        short_ms = 2500
+
+        def click_at(offset: int) -> None:
+            target_y = max(1, base_y + offset)
+            # 窗口不在前台时点击可能落到别的窗口上，先等前台
+            self._ensure_window()
+            self.ctx.navigator.click_client(self.ctx.hwnd, base_x, target_y)
+            self._log(f"点击NPC 旁边 客户区({base_x},{target_y})")
+
+        if base_x <= 0 and base_y <= 0:
+            self._log("未设置「NPC 旁边」坐标，直接在原地识别 NPC（可在参数设置中抓取坐标）")
+            self._wait_asset("npc", click=False, timeout_ms=self._settings.npc_find_timeout_ms)
+            return
+
+        # 透视投影下“远近”只体现在屏幕竖直方向，抓点有偏差时先上下补偿各试一次
+        for offset in (0, -40, 40):
+            if offset:
+                self._log(
+                    f"{short_ms / 1000:.1f} 秒内未见「{asset.name}」，"
+                    f"按竖直 {offset:+d}px 补偿再点一次"
+                )
+            click_at(offset)
+            self._sleep(delay)
             try:
-                self._wait_asset("npc", click=False, timeout_ms=self._settings.npc_find_timeout_ms)
+                self._wait_asset("npc", click=False, timeout_ms=short_ms)
                 self._log(f"已确认「{asset.name}」位置")
                 return
             except StepTimeoutError:
-                if attempt >= attempts or not point.get("x"):
-                    raise
-                self._log(f"未识别到「{asset.name}」，重新点击「NPC 旁边」坐标后再找一次")
+                continue
+
+        # 补偿都无效时回到原始坐标做一次完整等待，覆盖“角色走得很慢”的情况
+        self._log(
+            f"补偿点击后仍未识别到「{asset.name}」，回到原坐标等待 "
+            f"{self._settings.npc_find_timeout_ms / 1000:.0f} 秒"
+        )
+        click_at(0)
+        self._wait_asset("npc", click=False, timeout_ms=self._settings.npc_find_timeout_ms)
+        self._log(f"已确认「{asset.name}」位置")
 
     def _stage_click_npc(self) -> None:
         """点 NPC 名字本身，并确认挑战对话框真的弹出来了。
