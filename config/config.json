@@ -243,7 +243,12 @@
       "method": "ocr",
       "threshold": 0.72,
       "grayscale": true,
-      "roi": null,
+      "roi": [
+        20,
+        320,
+        420,
+        420
+      ],
       "offset_x": 0,
       "offset_y": 0,
       "click_type": "left",
@@ -262,10 +267,15 @@
       "images": [
         "11_depart.png"
       ],
-      "method": "template",
-      "threshold": 0.85,
-      "grayscale": false,
-      "roi": null,
+      "method": "ocr",
+      "threshold": 0.7,
+      "grayscale": true,
+      "roi": [
+        20,
+        730,
+        420,
+        60
+      ],
       "offset_x": 0,
       "offset_y": 0,
       "click_type": "left",
@@ -273,9 +283,10 @@
       "interval_ms": 200,
       "timeout_ms": 10000,
       "max_retry": 3,
-      "ocr_text": "",
-      "ocr_match": "fuzzy",
-      "ocr_fuzzy": 0.75
+      "ocr_text": "出发",
+      "ocr_match": "contains",
+      "ocr_fuzzy": 0.9,
+      "template_fallback": true
     },
     {
       "key": "home",
