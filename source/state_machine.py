@@ -39,9 +39,6 @@ from ocr_engine import AssetRecognizer, normalize_text
 _BOSS_LEVEL_RE = re.compile(r"(?:lv\.?\s*)?(\d{1,3})\s*[级級]", re.IGNORECASE)
 # 目标框上显示的是「100转BOSS」这种写法（没有“级”字），同样要能认出是 BOSS
 _BOSS_TURN_RE = re.compile(r"(\d{1,3})\s*转\s*boss", re.IGNORECASE)
-_FINISH_KEY = "100转证明"
-_FINISH_ABSENT_SAMPLES = 3  # 连续这么多次都没看到 BOSS 名字，才认为副本已结束
-_FINISH_DEAD_SAMPLES = 2  # 血条非绿也要连续确认两次，避免技能特效遮住血条时误判
 
 
 def _parse_boss_level(text: str) -> int | None:
@@ -157,17 +154,12 @@ class DungeonStateMachine:
             # 只有确认在副本内，完成标志才可信，避免在村里被聊天残留带跑
             if finish:
                 return Stage.TELEPORT, finish_detail
-            if finish_detail.startswith("FINISH_TEXT"):
-                return Stage.BATTLE, finish_detail.split("：", 1)[-1]
             start = self._match("start", capture)
             if start.found:
                 return Stage.CLICK_START, f"挑战对话框已打开（{start.describe()}）"
             alive, detail = self._boss_alive(capture)
             if alive:
                 return Stage.BATTLE, f"已在副本内且 BOSS 可打（{detail}）"
-            dead, dead_detail = self._boss_frame_dead(capture)
-            if dead:
-                return Stage.TELEPORT, f"已在副本内且目标框血条已空（{dead_detail}），按已打完继续"
             return Stage.MOVE_NPC, f"已在副本内但未见可打的 BOSS（{detail}），先走到 NPC 再开启挑战"
 
         checks = [
@@ -183,67 +175,15 @@ class DungeonStateMachine:
         return Stage.OPEN_MENU, "未识别到已知界面，按从头开始"
 
     def _finish_confirmed(self, capture: CaptureResult) -> tuple[bool, str]:
-        """判定副本是否真的完成：出现完成文字，且 BOSS 已经确实不可打。
+        """副本结束的唯一判据：画面出现「本场挑战完成，请通过接引人离开。」。
 
-        两道闸门：
-        1. 完成文字必须严格包含「100转证明」，模糊匹配会把
-           「您获得物品:[1转证明]x3」误判成完成；
-        2. BOSS 必须“确认已死”（血条非绿连续两次，或连续三次都读不到名字），
-           仅仅“这一帧没读到 BOSS 名字”不算，否则 OCR 抖动就会提前收工。
+        这句提示只在本场挑战真正结束时出现，不会被聊天残留或击杀公告带跑，
+        因此不再叠加 BOSS 血条等其它条件。
         """
         result = self._match("finish", capture)
         if not result.found:
             return False, ""
-        asset = self.ctx.config.get("finish")
-        key = normalize_text((asset.ocr_text if asset else "") or _FINISH_KEY)
-        matched = normalize_text(result.image_name)
-        if key and key not in matched:
-            return False, f"FINISH_TEXT：文字「{result.image_name}」不含「{key}」，忽略本次"
-
-        dead, detail = self._boss_finished(capture)
-        if not dead:
-            return False, f"FINISH_TEXT：识别到「{result.image_name}」但 BOSS 仍可打（{detail}），忽略本次"
-        return True, f"已出现副本完成标志（{result.image_name}；{detail}）"
-
-    def _boss_finished(self, capture: CaptureResult) -> tuple[bool, str]:
-        """判断 BOSS 是否已经彻底打完（用于“副本完成”这一步的唯一依据）。"""
-        absent = 0
-        dead_by_color = 0
-        detail = ""
-        for attempt in range(_FINISH_ABSENT_SAMPLES):
-            if attempt:
-                self._sleep(0.4)
-                capture = self._capture()
-            alive, found_level, detail = self._scan_boss(capture)
-            if alive:
-                return False, detail
-            if found_level:
-                dead_by_color += 1
-                if dead_by_color >= _FINISH_DEAD_SAMPLES:
-                    return True, detail
-                continue
-            absent += 1
-        if absent >= _FINISH_ABSENT_SAMPLES:
-            return True, f"连续 {_FINISH_ABSENT_SAMPLES} 次未见 BOSS 名字（{detail}），按已结束处理"
-        return False, f"BOSS 状态不稳定（{detail}），暂不判完成"
-
-    def _boss_frame_dead(self, capture: CaptureResult) -> tuple[bool, str]:
-        """目标框可见（如「100转BOSS」）但血条非绿，说明最后一个 BOSS 已被击杀。
-
-        只认“看到目标框且血条空了”这种正面证据，不看“没读到名字”，
-        因此可以当作「100转证明」之外的第二个完成判据。
-        """
-        detail = ""
-        for attempt in range(_FINISH_DEAD_SAMPLES):
-            if attempt:
-                self._sleep(0.4)
-                capture = self._capture()
-            alive, found_level, detail = self._scan_boss(capture)
-            if alive:
-                return False, detail
-            if not found_level:
-                return False, f"目标框不可见（{detail}）"
-        return True, detail
+        return True, f"已出现副本结束提示（{result.image_name}）"
 
     def _boss_alive(self, capture: CaptureResult, max_age: float = 0.0) -> tuple[bool, str]:
         """判断是否已有可打的 BOSS：等级文字 1-100 + 名称下方血条为绿色。
@@ -527,18 +467,6 @@ class DungeonStateMachine:
                             f"技能 {combat.counts['skill']} 次，Z {combat.counts['z']} 次"
                         )
                         return
-                    # 兜底：最后一个 BOSS 打死后，目标框仍显示「100转BOSS」但血条已空，
-                    # 即使没读到「100转证明」也能确认通关（需打过 60 秒，避免开场误判）
-                    if time.monotonic() - battle_started >= 60.0:
-                        dead, dead_detail = self._boss_frame_dead(capture)
-                        if dead:
-                            self._log(f"目标框已判定 BOSS 击杀（{dead_detail}），本轮副本完成")
-                            combat.stop()
-                            self._log(
-                                f"战斗按键统计：Tab {combat.counts['tab']} 次，"
-                                f"技能 {combat.counts['skill']} 次，Z {combat.counts['z']} 次"
-                            )
-                            return
                 if time.monotonic() >= deadline:
                     raise StepTimeoutError(
                         f"战斗超时（{settings.battle_timeout_ms / 1000:.0f} 秒）"

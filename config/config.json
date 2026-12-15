@@ -194,7 +194,7 @@
     },
     {
       "key": "finish",
-      "name": "副本完成标志",
+      "name": "副本结束提示",
       "images": [
         "08_finish.png"
       ],
@@ -209,7 +209,7 @@
       "interval_ms": 200,
       "timeout_ms": 0,
       "max_retry": 3,
-      "ocr_text": "100转证明",
+      "ocr_text": "本场挑战完成",
       "ocr_match": "contains",
       "ocr_fuzzy": 0.9
     },
