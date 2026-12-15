@@ -181,8 +181,8 @@ _wait_asset(key)
 | 2 | `CLICK_DUNGEON` | 点击转生副本 | `_stage_click_dungeon` | `dungeon`(模板) | 8000ms | 点击「转生副本」 |
 | 3 | `CLICK_ENTER` | 点击进入 | `_stage_click_enter` | `enter`(模板) | 10000ms | 点击「进入」 |
 | 4 | `WAIT_MAP` | 等待副本地图 | `_stage_wait_map` | `map`(模板) | `map_load_timeout_ms`=30000 | 只确认，不点击 |
-| 5 | `MOVE_NPC` | 移动到挑战仙官 | `_stage_move_npc` | `npc`(OCR「挑战仙官」) | `npc_find_timeout_ms`=30000，最多 3 轮 | 点 `npc_click_point` → 等识别 → 失败再点再等 |
-| 6 | `CLICK_NPC` | 点击挑战仙官 | `_stage_click_npc` | `npc`(OCR) | 6000ms | 点击名字下方（`offset_y=40`） |
+| 5 | `MOVE_NPC` | 移动到挑战仙官 | `_stage_move_npc` | `npc`(OCR「挑战仙官」) | 每个落点 2500ms，最后按 `npc_find_timeout_ms` 等待 | 依次尝试原点、上移和下移各 40 像素 |
+| 6 | `CLICK_NPC` | 点击挑战仙官 | `_stage_click_npc` | `npc`、`start` | 找 NPC 6000ms，等对话框 3000ms | 点击名字中心下方 10 像素，未打开对话框时再试一次 |
 | 7 | `CLICK_START` | 开启挑战 | `_stage_click_start` | `start`(OCR「全部就绪」) | 10000ms | 点击该对话框 |
 | 8 | `MOVE_COMBAT` | 移动到刷怪点 | `_stage_move_combat` | 无 | — | 点 `combat_click_point`（未设置则原地开打） |
 | 9 | `WAIT_BATTLE` | 等待战斗开始 | `_stage_wait_battle` | `battle`(OCR「挑战已开始」) | 素材 timeout（默认 10000） | 失败不报错，直接进战斗 |
@@ -242,14 +242,9 @@ in_dungeon = _match("map").found
 
 ### 7.4 NPC 查找（`_stage_move_npc`）
 
-```
-最多 3 轮：
-  点击「NPC 旁边」坐标（未设置则跳过点击，仅原地识别）→ 等 delay_ms（默认 1500）
-  _wait_asset("npc", timeout=npc_find_timeout_ms=30000)
-    成功 → 记录并返回
-    超时 → 若还有轮次且坐标已设置，重新点一次坐标再找（日志会写“重新点击…”）
-    都没成功 → 抛 StepTimeoutError（进入异常重试）
-```
+已设置坐标时，依次尝试原点、上移和下移各 40 像素。每次点击后按配置等待移动，再识别 2.5 秒。三次均超时后回原点，按 `npc_find_timeout_ms` 再识别一次（默认 30 秒）。未设置坐标时直接在原地按该超时识别。
+
+识别成功或补点后仍然超时，程序会尝试保存诊断截图并记录画面中的 OCR 文字。保存诊断或异常截图时，截图目录只保留最新 20 张 PNG。
 
 ### 7.5 焦点与等待时间
 
@@ -347,7 +342,7 @@ in_dungeon = _match("map").found
 | `threshold` | 0.85 | 模板相似度阈值 |
 | `grayscale` | False | 灰度匹配 |
 | `roi` | None | `[x,y,w,h]` 客户区坐标 |
-| `offset_x` / `offset_y` | 0 | 命中后点击偏移（`npc` 用 40 点名字下方） |
+| `offset_x` / `offset_y` | 0 | 通用素材点击偏移。NPC 点击流程单独使用名字中心下方 10 像素 |
 | `click_type` | `left` | `left` / `double` / `right` |
 | `click_wait_ms` | 600 | 点击后等待 |
 | `interval_ms` | 200 | 未命中时轮询间隔 |
@@ -455,7 +450,7 @@ python source\main.py
 | BOSS 等级判定 | `_BOSS_LEVEL_RE` / `_parse_boss_level()` | 只接受 1~100 |
 | 完成判定 | `_finish_confirmed()` + `_stage_battle` 的 `min_finish_seconds` | 15 秒门限只用于战斗循环 |
 | 断点识别顺序 | `detect_stage()` | 先判 `in_dungeon`，再判副本内状态 |
-| NPC 等待时长 / 重试次数 | `Settings.npc_find_timeout_ms`、`_stage_move_npc` 的 `attempts` | 默认 30000ms / 3 次 |
+| NPC 等待时长 / 补点 | `Settings.npc_find_timeout_ms`、`_stage_move_npc` | 三个落点各识别 2500ms，最后默认等 30000ms |
 | 点击坐标 | `Settings.npc_click_point` / `combat_click_point`，界面可抓取 | 单位为客户区像素 |
 | 战斗按键 | `Settings.skill_keys` 等 + `combat.py` | 三路独立计时，在同一线程串行发键 |
 | 本地视频采集 | `video_stream.py`、`capture.py` | 保持原始客户区尺寸、BGR 格式和 `CaptureResult` 接口 |

@@ -19,7 +19,8 @@ from enum import Enum
 from typing import Callable
 
 import window_manager
-from capture import CaptureResult, ScreenCapturer
+from app_paths import SCREENSHOTS_DIR
+from capture import CaptureResult, ScreenCapturer, prune_screenshots, save_image
 from combat import CombatScheduler
 from config_manager import AppConfig, AssetConfig
 from exception_handler import (
@@ -263,26 +264,122 @@ class DungeonStateMachine:
         self._set_stage(Stage.MOVE_NPC)
         asset = self._require_asset("npc")
         point = self._settings.npc_click_point or {}
-        attempts = 3
-        for attempt in range(1, attempts + 1):
-            if self._click_point(point, "NPC 旁边"):
-                self._sleep(max(0.2, int(point.get("delay_ms", 1500)) / 1000.0))
-            elif attempt == 1:
-                self._log("未设置「NPC 旁边」坐标，直接在原地识别 NPC（可在参数设置中抓取坐标）")
-            # 点击附近后再识图确认 NPC 名字，避免走到位置就盲点
+        try:
+            base_x = int(point.get("x", 0) or 0)
+            base_y = int(point.get("y", 0) or 0)
+            delay = max(0.2, int(point.get("delay_ms", 1500) or 1500) / 1000.0)
+        except (TypeError, ValueError):
+            base_x = base_y = 0
+            delay = 1.5
+        short_ms = 2500
+
+        def click_at(offset: int) -> None:
+            target_y = max(1, base_y + offset)
+            self._click_point({"x": base_x, "y": target_y}, "NPC 旁边")
+
+        if base_x <= 0 and base_y <= 0:
+            self._log("未设置「NPC 旁边」坐标，直接在原地识别 NPC（可在参数设置中抓取坐标）")
+            self._wait_asset("npc", click=False, timeout_ms=self._settings.npc_find_timeout_ms)
+            self._snapshot("ok")
+            return
+
+        # 透视投影下“远近”只体现在屏幕竖直方向，抓点有偏差时先上下补偿各试一次
+        for offset in (0, -40, 40):
+            if offset:
+                self._log(
+                    f"{short_ms / 1000:.1f} 秒内未见「{asset.name}」，"
+                    f"按竖直 {offset:+d}px 补偿再点一次"
+                )
+            click_at(offset)
+            self._sleep(delay)
             try:
-                self._wait_asset("npc", click=False, timeout_ms=self._settings.npc_find_timeout_ms)
+                self._wait_asset("npc", click=False, timeout_ms=short_ms)
                 self._log(f"已确认「{asset.name}」位置")
+                self._snapshot("ok")
                 return
             except StepTimeoutError:
-                if attempt >= attempts or not point.get("x"):
-                    raise
-                self._log(f"未识别到「{asset.name}」，重新点击「NPC 旁边」坐标后再找一次")
+                continue
+
+        # 补偿都无效时回到原始坐标做一次完整等待，覆盖“角色走得很慢”的情况
+        self._log(
+            f"补偿点击后仍未识别到「{asset.name}」，回到原坐标等待 "
+            f"{self._settings.npc_find_timeout_ms / 1000:.0f} 秒"
+        )
+        click_at(0)
+        try:
+            self._wait_asset("npc", click=False, timeout_ms=self._settings.npc_find_timeout_ms)
+        except StepTimeoutError:
+            # 失败时留下现场：截图 + 画面全部文字，便于和成功帧对比
+            self._snapshot("fail")
+            raise
+        self._log(f"已确认「{asset.name}」位置")
+        self._snapshot("ok")
+
+    def _snapshot(self, kind: str) -> None:
+        """保存当前画面并打印 OCR 全部文字。
+
+        kind=ok 表示已识别到 NPC，kind=fail 表示没识别到；两张图放在一起
+        就能看出差距（名字是否在画面、位置、是否被遮挡）。
+        """
+        try:
+            capture = self._capture()
+        except Exception as exc:
+            self._log(f"诊断截图失败：{exc}")
+            return
+        path = SCREENSHOTS_DIR / f"npc_{kind}_{time.strftime('%Y%m%d_%H%M%S')}.png"
+        try:
+            save_image(capture.image, path)
+            self._log(f"诊断截图已保存：screenshots\\{path.name}")
+            prune_screenshots(20)  # 只保留最近 20 张，避免目录越积越大
+        except Exception as exc:
+            self._log(f"诊断截图保存失败：{exc}")
+        try:
+            texts = [item.text for item in self.ctx.recognizer.texts(capture.image)]
+        except Exception as exc:
+            self._log(f"诊断 OCR 失败：{exc}")
+            return
+        self._log(f"诊断：画面文字共 {len(texts)} 段 → {' / '.join(texts) if texts else '无'}")
 
     def _stage_click_npc(self) -> None:
+        """点 NPC 名字本身，并确认挑战对话框真的弹出来了。
+
+        原来点的是「名字下方 40px」，容易点到地面导致对话框不开；改成点名字框
+        中心（略偏下 10px），并在点击后检查「全部就绪」对话框，没出现就再点一次
+        名字，仍然没有才按超时处理。
+        """
         self._set_stage(Stage.CLICK_NPC)
-        self._wait_asset("npc", click=True, timeout_ms=6000)
-        self._sleep(0.4)
+        asset = self._require_asset("npc")
+        for attempt in (1, 2):
+            match = self._wait_asset("npc", click=False, timeout_ms=6000)
+            center_x, center_y = match.center
+            click_y = center_y + 10
+            if not self._can_input():
+                self._invalidate_frame()
+                self._check_abort()
+                continue
+            self.ctx.navigator.click_client(self.ctx.hwnd, center_x, click_y)
+            self._invalidate_frame()
+            self._log(f"点击「{asset.name}」名字位置 客户区({center_x},{click_y})")
+            self._sleep(0.6)
+            if self._dialog_ready():
+                return
+            if attempt == 1:
+                self._log("点击后未出现「全部就绪」对话框，重新点一次 NPC 名字")
+        raise StepTimeoutError(f"点击「{asset.name}」后仍未打开挑战对话框")
+
+    def _dialog_ready(self, timeout_ms: int = 3000) -> bool:
+        """等待「全部就绪，开启挑战」对话框出现；素材缺失时视为已就绪。"""
+        asset = self.ctx.config.get("start")
+        if asset is None or not asset.is_available():
+            return True
+        deadline = time.monotonic() + timeout_ms / 1000.0
+        while True:
+            self._check_abort()
+            if self._match("start", self._capture()).found:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            self._sleep(0.4)
 
     def _stage_click_start(self) -> None:
         self._set_stage(Stage.CLICK_START)

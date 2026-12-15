@@ -123,3 +123,24 @@ def save_image(image: np.ndarray, path: Path) -> Path:
         raise CaptureError(f"截图编码失败：{path}")
     buffer.tofile(str(path))
     return path
+
+
+def prune_screenshots(keep: int = 20) -> int:
+    """只保留 screenshots 目录里最新的 keep 张 PNG，返回删除数量。"""
+    from app_paths import SCREENSHOTS_DIR
+
+    if keep < 0 or not SCREENSHOTS_DIR.is_dir():
+        return 0
+    files = sorted(
+        SCREENSHOTS_DIR.glob("*.png"),
+        key=lambda item: item.stat().st_mtime,
+        reverse=True,
+    )
+    removed = 0
+    for path in files[keep:]:
+        try:
+            path.unlink()
+            removed += 1
+        except OSError:
+            continue
+    return removed
