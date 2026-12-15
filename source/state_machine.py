@@ -278,9 +278,40 @@ class DungeonStateMachine:
                 self._log(f"未识别到「{asset.name}」，重新点击「NPC 旁边」坐标后再找一次")
 
     def _stage_click_npc(self) -> None:
+        """点 NPC 名字本身，并确认挑战对话框真的弹出来了。
+
+        原来点的是「名字下方 40px」，容易点到地面导致对话框不开；改成点名字框
+        中心（略偏下 10px），并在点击后检查「全部就绪」对话框，没出现就再点一次
+        名字，仍然没有才按超时处理。
+        """
         self._set_stage(Stage.CLICK_NPC)
-        self._wait_asset("npc", click=True, timeout_ms=6000)
-        self._sleep(0.4)
+        asset = self._require_asset("npc")
+        for attempt in (1, 2):
+            match = self._wait_asset("npc", click=False, timeout_ms=6000)
+            center_x, center_y = match.center
+            click_y = center_y + 10
+            self.ctx.navigator.click_client(self.ctx.hwnd, center_x, click_y)
+            self._log(f"点击「{asset.name}」名字位置 客户区({center_x},{click_y})")
+            self._sleep(0.6)
+            if self._dialog_ready():
+                return
+            if attempt == 1:
+                self._log("点击后未出现「全部就绪」对话框，重新点一次 NPC 名字")
+        raise StepTimeoutError(f"点击「{asset.name}」后仍未打开挑战对话框")
+
+    def _dialog_ready(self, timeout_ms: int = 3000) -> bool:
+        """等待「全部就绪，开启挑战」对话框出现；素材缺失时视为已就绪。"""
+        asset = self.ctx.config.get("start")
+        if asset is None or not asset.is_available():
+            return True
+        deadline = time.monotonic() + timeout_ms / 1000.0
+        while True:
+            self._check_abort()
+            if self._match("start", self._capture()).found:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            self._sleep(0.4)
 
     def _stage_click_start(self) -> None:
         self._set_stage(Stage.CLICK_START)
