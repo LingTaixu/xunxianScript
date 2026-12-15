@@ -85,9 +85,13 @@ class WeChatOcrEngine:
         runtime_dir: str = "",
         min_interval_ms: int = 500,
         logger: logging.Logger | None = None,
+        scale: float = 2.0,
     ) -> None:
         self.runtime_dir = runtime_dir.strip()
         self.min_interval = max(0, min_interval_ms) / 1000.0
+        # 游戏里的 NPC/BOSS 名字是白色小字，1 倍图容易被读错（实测「封」读成「过」、
+        # 「仙官」读成「们」），放大 2 倍后同一帧能读对，识别耗时约 230ms → 460ms。
+        self.scale = max(1.0, float(scale))
         self.logger = logger or logging.getLogger("autobot")
         self._lock = threading.RLock()
         self._manager = None
@@ -280,6 +284,11 @@ class WeChatOcrEngine:
             if cached and now - cached[0] < self.min_interval:
                 return cached[1]
 
+        if self.scale != 1.0:
+            region = cv2.resize(
+                region, None, fx=self.scale, fy=self.scale, interpolation=cv2.INTER_CUBIC
+            )
+
         self._temp_dir.mkdir(parents=True, exist_ok=True)
         self._counter += 1
         path = self._temp_dir / f"ocr_{int(now * 1000)}_{self._counter % 1000}.png"
@@ -295,9 +304,12 @@ class WeChatOcrEngine:
             except OSError:
                 pass
 
+        factor = self.scale
         shifted = [
-            OcrItem(item.text, item.left + offset_x, item.top + offset_y,
-                    item.right + offset_x, item.bottom + offset_y)
+            OcrItem(item.text, int(item.left / factor) + offset_x,
+                    int(item.top / factor) + offset_y,
+                    int(item.right / factor) + offset_x,
+                    int(item.bottom / factor) + offset_y)
             for item in items
         ]
         if use_cache:
@@ -381,7 +393,10 @@ def match_text(
             except re.error:
                 score = 1.0 if wanted in candidate else 0.0
         elif mode == "contains":
-            score = 1.0 if wanted in candidate else 0.0
+            # 目标文字可以用 | 分隔多个关键字，命中任意一个就算识别到
+            # 例如「魔台|挑战仙|挑战官」可以容忍 OCR 把「封」「仙官」读错
+            keys = [k for k in (normalize_text(part) for part in target.split("|")) if k]
+            score = 1.0 if any(k in candidate for k in keys) else 0.0
         else:  # fuzzy：整段包含直接判满，否则按子串取最高相似度
             score = _fuzzy_score(wanted, candidate)
         if score > best_score:

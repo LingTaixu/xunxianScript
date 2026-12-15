@@ -127,7 +127,7 @@ def default_assets() -> list[AssetConfig]:
         AssetConfig("map", "副本地图特征", ["04_map.png"], timeout_ms=30000),
         AssetConfig(
             "npc", "封魔台挑战仙官", ["05_npc_ref.png"], offset_y=40, timeout_ms=60000,
-            method="ocr", ocr_text="挑战仙官", ocr_match="fuzzy", ocr_fuzzy=0.7,
+            method="ocr", ocr_text="魔台|挑战仙|挑战官", ocr_match="contains", ocr_fuzzy=0.7,
         ),
         AssetConfig(
             "start", "全部就绪，开启挑战", ["06_start.png"], click_wait_ms=1200,

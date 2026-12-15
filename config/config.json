@@ -145,8 +145,8 @@
       "interval_ms": 200,
       "timeout_ms": 60000,
       "max_retry": 3,
-      "ocr_text": "挑战仙官",
-      "ocr_match": "fuzzy",
+      "ocr_text": "魔台|挑战仙|挑战官",
+      "ocr_match": "contains",
       "ocr_fuzzy": 0.7
     },
     {
