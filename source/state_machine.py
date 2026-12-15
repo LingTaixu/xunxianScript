@@ -89,6 +89,8 @@ class DungeonStateMachine:
         self._resume = False
         self._focus_warned = False
         self._focus_wait = 0.0
+        self._fresh_after = 0.0
+        self._frame_info: tuple[int, int, str] | None = None
         self._boss_cache: tuple[float, bool, str] = (0.0, False, "")
 
     # ---------- 对外接口 ----------
@@ -317,6 +319,7 @@ class DungeonStateMachine:
             z_key=settings.z_key,
             z_interval_ms=settings.z_interval_ms,
             key_hold_ms=settings.key_hold_ms,
+            can_press=self._can_input,
         )
         deadline = time.monotonic() + settings.battle_timeout_ms / 1000.0
         self._log(
@@ -359,8 +362,11 @@ class DungeonStateMachine:
     def _stage_teleport(self) -> None:
         self._set_stage(Stage.TELEPORT)
         key = self._settings.teleport_key or "0"
+        self._check_abort()
+        self._ensure_window()
         self._log(f"按下 {key} 打开传送界面")
         self.ctx.input_ctrl.press(key, self._settings.key_hold_ms)
+        self._invalidate_frame()
         teleport = self.ctx.config.get("teleport")
         if teleport is not None and teleport.is_available():
             try:
@@ -425,9 +431,14 @@ class DungeonStateMachine:
                 self._focus_wait = 0.0
             last = self.ctx.recognizer.match(capture.image, asset)
             if last.found:
+                if click and not self._can_input():
+                    continue
                 self._log(f"识别到「{asset.name}」 {last.describe()}")
                 if click:
-                    self.ctx.navigator.click_match(self.ctx.hwnd, asset, last)
+                    self.ctx.navigator.click_match(
+                        self.ctx.hwnd, asset, last, (capture.width, capture.height)
+                    )
+                    self._invalidate_frame()
                     self._sleep(asset.click_wait_ms / 1000.0)
                 return last
             if time.monotonic() >= deadline:
@@ -438,12 +449,32 @@ class DungeonStateMachine:
                 )
             self._sleep(max(0.05, asset.interval_ms / 1000.0))
 
+    def _invalidate_frame(self) -> None:
+        self._fresh_after = time.perf_counter()
+        self._frame_info = None
+
+    def _can_input(self) -> bool:
+        return (
+            not self.ctx.stop_event.is_set()
+            and not self.ctx.pause_event.is_set()
+            and window_manager.is_alive(self.ctx.hwnd)
+            and (not self._settings.respect_focus or window_manager.is_foreground(self.ctx.hwnd))
+        )
+
     def _capture(self) -> CaptureResult:
         self._ensure_window()
         try:
-            return self.ctx.capturer.capture(self.ctx.hwnd)
+            capture = self.ctx.capturer.capture(
+                self.ctx.hwnd, after=max(self._fresh_after, self.ctx.input_ctrl.last_input_at)
+            )
         except Exception as exc:
             raise WindowLostError(str(exc)) from exc
+        info = (capture.width, capture.height, capture.source)
+        if self._frame_info != info:
+            self.ctx.recognizer.engine.clear_cache()
+            self._boss_cache = (0.0, False, "")
+            self._frame_info = info
+        return capture
 
     def _ensure_window(self) -> None:
         if not window_manager.is_alive(self.ctx.hwnd):
@@ -461,6 +492,7 @@ class DungeonStateMachine:
                     raise FocusLostError("游戏窗口长时间未激活")
                 time.sleep(0.2)
             self._focus_wait += time.monotonic() - started
+            self._invalidate_frame()
         self._focus_warned = False
 
     def _click_point(self, point: dict, label: str) -> bool:
@@ -473,8 +505,10 @@ class DungeonStateMachine:
         if client_x <= 0 and client_y <= 0:
             return False
         # 窗口不在前台时点击可能落到别的窗口上，导致角色没走动、NPC 名字不出现
+        self._check_abort()
         self._ensure_window()
         self.ctx.navigator.click_client(self.ctx.hwnd, client_x, client_y)
+        self._invalidate_frame()
         self._log(f"点击{label} 客户区({client_x},{client_y})")
         return True
 
@@ -484,10 +518,13 @@ class DungeonStateMachine:
         self._wait_resume()
 
     def _wait_resume(self) -> None:
+        if not self.ctx.pause_event.is_set():
+            return
         while self.ctx.pause_event.is_set():
             if self.ctx.stop_event.is_set():
                 raise AbortRequested("用户已停止")
             time.sleep(0.1)
+        self._invalidate_frame()
 
     def _sleep(self, seconds: float) -> None:
         end = time.monotonic() + max(0.0, seconds)

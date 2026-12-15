@@ -317,6 +317,7 @@ class ImageTestDialog(QDialog):
         except Exception as exc:
             self.info.setText(f"截图失败：{exc}")
             return
+        self.setWindowTitle(f"测试识别 - {self.asset.name}（{capture.source}）")
         image = capture.image
         roi_text = "全窗口" if not self.asset.roi else f"ROI {self.asset.roi}"
 
@@ -382,6 +383,7 @@ class ImageTestDialog(QDialog):
         except Exception as exc:
             QMessageBox.warning(self, "OCR 识别失败", str(exc))
             return
+        self.setWindowTitle(f"识别全部文字（{capture.source}）")
         self._show_image(annotate_ocr(capture.image, items))
         if not items:
             self.texts.setPlainText("未识别到任何文字")

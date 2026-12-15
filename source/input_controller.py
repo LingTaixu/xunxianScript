@@ -49,6 +49,7 @@ class InputController:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._pressed: set[int] = set()
+        self.last_input_at = 0.0
         self.enabled = True
 
     # ---------- 鼠标 ----------
@@ -74,6 +75,7 @@ class InputController:
                     time.sleep(0.05)
             else:
                 self._mouse(win32con.MOUSEEVENTF_LEFTDOWN, win32con.MOUSEEVENTF_LEFTUP, hold_ms)
+            self.last_input_at = time.perf_counter()
 
     @staticmethod
     def _mouse(down_flag: int, up_flag: int, hold_ms: int) -> None:
@@ -110,6 +112,7 @@ class InputController:
 
     def _key_up(self, vk: int) -> None:
         win32api.keybd_event(vk, 0, win32con.KEYEVENTF_KEYUP, 0)
+        self.last_input_at = time.perf_counter()
         self._pressed.discard(vk)
 
     def release_all(self) -> None:

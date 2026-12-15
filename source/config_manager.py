@@ -85,6 +85,7 @@ class Settings:
     npc_find_timeout_ms: int = 30000
     max_retry: int = 3
 
+    video_stream: bool = True
     respect_focus: bool = True
     auto_resume: bool = True
     log_combat_keys: bool = False

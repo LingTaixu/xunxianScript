@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
 
 import window_manager
 from app_paths import IMAGES_DIR, ROOT
+from capture import CaptureResult
 from config_manager import AppConfig, AssetConfig, Settings
 from dialogs import CoordinatePickerDialog, ImageTestDialog, RoiSelectorDialog
 from hotkey import HotkeyManager
@@ -318,10 +319,12 @@ class MainWindow(QMainWindow):
 
         option_box = QGroupBox("其他选项")
         option_layout = QVBoxLayout(option_box)
+        self.chk_video = QCheckBox("使用本地窗口视频流识别（无可用帧时自动回退到 MSS 截图）")
         self.chk_focus = QCheckBox("游戏窗口失去焦点时暂停键鼠操作")
         self.chk_resume = QCheckBox("启动时自动识别当前阶段（中断后从当前步骤继续，不重跑前面）")
         self.chk_combat_log = QCheckBox("在界面日志中显示战斗按键（默认关闭，避免刷屏）")
         self.chk_error_shot = QCheckBox("异常时自动保存游戏截图到 screenshots 目录")
+        option_layout.addWidget(self.chk_video)
         option_layout.addWidget(self.chk_focus)
         option_layout.addWidget(self.chk_resume)
         option_layout.addWidget(self.chk_combat_log)
@@ -713,6 +716,7 @@ class MainWindow(QMainWindow):
         self.spn_map_timeout.setValue(settings.map_load_timeout_ms)
         self.spn_npc_timeout.setValue(settings.npc_find_timeout_ms)
         self.spn_retry.setValue(settings.max_retry)
+        self.chk_video.setChecked(settings.video_stream)
         self.chk_focus.setChecked(settings.respect_focus)
         self.chk_resume.setChecked(settings.auto_resume)
         self.chk_combat_log.setChecked(settings.log_combat_keys)
@@ -754,6 +758,7 @@ class MainWindow(QMainWindow):
         settings.map_load_timeout_ms = self.spn_map_timeout.value()
         settings.npc_find_timeout_ms = self.spn_npc_timeout.value()
         settings.max_retry = self.spn_retry.value()
+        settings.video_stream = self.chk_video.isChecked()
         settings.respect_focus = self.chk_focus.isChecked()
         settings.auto_resume = self.chk_resume.isChecked()
         settings.log_combat_keys = self.chk_combat_log.isChecked()
@@ -790,6 +795,7 @@ class MainWindow(QMainWindow):
 
     def reload_config(self) -> None:
         self.config = AppConfig.load()
+        self.runner.config = self.config
         self.load_settings_to_ui()
         self.reload_asset_table()
         self.logger.info("配置文件已重新加载（如需生效请重新开始任务）")
@@ -840,6 +846,10 @@ class MainWindow(QMainWindow):
         box.activateWindow()
         box.exec()
 
+    def _capture_preview(self, hwnd: int) -> CaptureResult:
+        with self.runner.capturer.session(hwnd, self.chk_video.isChecked()):
+            return self.runner.capturer.capture(hwnd)
+
     def _pick_point(self, target: str) -> None:
         """抓取流程坐标：截取游戏画面，点一下记录客户区坐标。"""
         self.raise_()
@@ -854,7 +864,7 @@ class MainWindow(QMainWindow):
         QApplication.processEvents()
         time.sleep(0.35)
         try:
-            capture = self.runner.capturer.capture(hwnd)
+            capture = self._capture_preview(hwnd)
         except Exception as exc:
             self.show()
             self.logger.error("抓取坐标失败：截图异常 %s", exc)
@@ -908,20 +918,27 @@ class MainWindow(QMainWindow):
         if x <= 0 and y <= 0:
             self._alert("提示", f"尚未设置「{label}」坐标，请先点「抓取坐标」")
             return
-        try:
-            capture = self.runner.capturer.capture(hwnd)
-        except Exception as exc:
-            self._alert("截图失败", str(exc))
-            return
-        screen_x, screen_y = capture.to_screen(x, y)
         window_manager.focus_window(hwnd)
         self.hide()
         QApplication.processEvents()
         time.sleep(0.35)
-        self.runner.input_ctrl.click(screen_x, screen_y, "left")
-        self.show()
-        self.raise_()
-        self.activateWindow()
+        try:
+            if not window_manager.is_foreground(hwnd):
+                self._alert("测试点击失败", "游戏窗口未激活")
+                return
+            info = window_manager.get_window_info(hwnd)
+            if not (0 <= x < info.width and 0 <= y < info.height):
+                self._alert("测试点击失败", "坐标超出当前客户区，请重新抓取")
+                return
+            screen_x, screen_y = info.to_screen(x, y)
+            self.runner.input_ctrl.click(screen_x, screen_y, "left")
+        except Exception as exc:
+            self._alert("测试点击失败", str(exc))
+            return
+        finally:
+            self.show()
+            self.raise_()
+            self.activateWindow()
         self.logger.info("测试点击「%s」客户区(%d,%d) 屏幕(%d,%d)", label, x, y, screen_x, screen_y)
 
     # ---------------- 素材管理 ----------------
@@ -1108,7 +1125,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "提示", "请先选择游戏窗口")
             return
         try:
-            capture = self.runner.capturer.capture(hwnd)
+            capture = self._capture_preview(hwnd)
         except Exception as exc:
             QMessageBox.warning(self, "截图失败", str(exc))
             return
@@ -1149,16 +1166,17 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "提示", "请先选择游戏窗口")
             return
         self.config.save()
-        dialog = ImageTestDialog(
-            hwnd,
-            asset,
-            self.runner.capturer,
-            self.matcher,
-            self.runner.ocr_engine,
-            self.config.settings.ocr_enabled,
-            self,
-        )
-        dialog.exec()
+        with self.runner.capturer.session(hwnd, self.chk_video.isChecked()):
+            dialog = ImageTestDialog(
+                hwnd,
+                asset,
+                self.runner.capturer,
+                self.matcher,
+                self.runner.ocr_engine,
+                self.config.settings.ocr_enabled,
+                self,
+            )
+            dialog.exec()
 
     # ---------------- 日志 ----------------
     def _log_sink(self, text: str, level: int) -> None:  # noqa: ANN001

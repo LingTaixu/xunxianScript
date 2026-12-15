@@ -1,12 +1,11 @@
-"""游戏窗口截图。
-
-使用 MSS 截取指定窗口客户区，返回 BGR 格式的 NumPy 数组。
-每次截图都会重新读取窗口客户区位置，因此窗口移动后坐标自动生效。
-"""
+"""从本地窗口视频流读取客户区画面，流不可用时用 MSS 采集。"""
 
 from __future__ import annotations
 
+import logging
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,7 +13,10 @@ import mss
 import numpy as np
 
 import window_manager
+from video_stream import VideoStream, client_image
 from window_manager import WindowInfo
+
+_log = logging.getLogger("autobot")
 
 
 class CaptureError(RuntimeError):
@@ -29,30 +31,71 @@ class CaptureResult:
     width: int
     height: int
     window: WindowInfo
+    source: str = "MSS"
 
     def to_screen(self, client_x: int, client_y: int) -> tuple[int, int]:
         return self.origin_x + client_x, self.origin_y + client_y
 
 
 class ScreenCapturer:
-    """线程安全的窗口截图器（每个线程持有独立的 MSS 实例）。"""
+    """任务和界面各自管理采集会话，单次调用仍可直接用 MSS。"""
 
     def __init__(self) -> None:
         self._local = threading.local()
 
-    def _sct(self) -> mss.mss:
-        sct = getattr(self._local, "sct", None)
-        if sct is None:
-            sct = mss.mss()
-            self._local.sct = sct
-        return sct
+    @contextmanager
+    def session(self, hwnd: int, video_stream: bool = True) -> Iterator[None]:
+        stream = None
+        if video_stream:
+            try:
+                stream = VideoStream(hwnd)
+            except Exception as exc:
+                _log.warning("无法启动窗口视频流，改用本机 MSS 截图：%s", exc)
+        self._local.stream = stream
+        self._local.source = ""
+        try:
+            yield
+        finally:
+            self._local.stream = None
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception as exc:
+                    _log.warning("关闭窗口视频流失败：%s", exc)
+            sct = getattr(self._local, "sct", None)
+            if sct is not None:
+                self._local.sct = None
+                sct.close()
 
-    def capture(self, hwnd: int) -> CaptureResult:
+    def capture(self, hwnd: int, *, after: float = 0.0) -> CaptureResult:
         if not window_manager.is_alive(hwnd):
             raise CaptureError("游戏窗口不存在或已关闭")
+        stream = getattr(self._local, "stream", None)
+        frame = None
+        if stream is not None and stream.hwnd == hwnd:
+            try:
+                frame = stream.latest(after)
+            except Exception as exc:
+                _log.warning("读取视频流失败，本次会话改用 MSS：%s", exc)
+                self._local.stream = None
         info = window_manager.get_window_info(hwnd)
         if not info.is_valid:
             raise CaptureError("无法获取游戏窗口客户区尺寸")
+        image = client_image(frame, info) if frame is not None else None
+        if image is not None:
+            source = "本地视频流"
+        else:
+            source = "MSS"
+            image = self._screenshot(info)
+        if source != getattr(self._local, "source", ""):
+            self._local.source = source
+            if source == "MSS" and stream is not None:
+                _log.warning("视频帧过期、缺失或窗口尺寸变化，暂用本机 MSS 截图")
+            else:
+                _log.info("画面来源：%s，客户区 %dx%d", source, info.width, info.height)
+        return CaptureResult(image, info.origin_x, info.origin_y, info.width, info.height, info, source)
+
+    def _screenshot(self, info: WindowInfo) -> np.ndarray:
         region = {
             "left": info.origin_x,
             "top": info.origin_y,
@@ -60,12 +103,14 @@ class ScreenCapturer:
             "height": info.height,
         }
         try:
-            raw = self._sct().grab(region)
+            sct = getattr(self._local, "sct", None)
+            if sct is None:
+                sct = self._local.sct = mss.mss()
+            raw = sct.grab(region)
         except Exception as exc:  # pragma: no cover - 依赖系统环境
             raise CaptureError(f"截图失败：{exc}") from exc
         frame = np.asarray(raw, dtype=np.uint8)
-        image = frame[:, :, :3].copy()  # BGRA -> BGR
-        return CaptureResult(image, info.origin_x, info.origin_y, info.width, info.height, info)
+        return frame[:, :, :3].copy()
 
 
 def save_image(image: np.ndarray, path: Path) -> Path:

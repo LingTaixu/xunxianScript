@@ -220,6 +220,9 @@ class WeChatOcrEngine:
             self._worker.join(3.0)
         self._worker = None
         self._ready = False
+        self.clear_cache()
+
+    def clear_cache(self) -> None:
         self._cache.clear()
 
     # ---------- 识别 ----------

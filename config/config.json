@@ -20,6 +20,7 @@
                      "map_load_timeout_ms":  30000,
                      "npc_find_timeout_ms":  30000,
                      "max_retry":  3,
+                     "video_stream":  true,
                      "respect_focus":  true,
                      "log_combat_keys":  false,
                      "save_error_screenshot":  true,

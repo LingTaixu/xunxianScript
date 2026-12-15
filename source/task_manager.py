@@ -157,6 +157,10 @@ class TaskRunner:
 
     # ---------- 内部 ----------
     def _run(self) -> None:
+        with self.capturer.session(self.hwnd, self.config.settings.video_stream):
+            self._run_task()
+
+    def _run_task(self) -> None:
         settings = self.config.settings
         mode = settings.run_mode
         target = 0
@@ -172,10 +176,11 @@ class TaskRunner:
             target or "无限",
         )
 
+        recognizer = AssetRecognizer(self.matcher, self.ocr_engine, settings.ocr_enabled)
         navigator = Navigation(
             self.capturer,
             self.input_ctrl,
-            AssetRecognizer(self.matcher, self.ocr_engine, self.config.settings.ocr_enabled),
+            recognizer,
             self.config.asset_map(),
             lambda msg: self.logger.info("%s", msg),
         )
@@ -184,9 +189,7 @@ class TaskRunner:
             config=self.config,
             capturer=self.capturer,
             matcher=self.matcher,
-            recognizer=AssetRecognizer(
-                self.matcher, self.ocr_engine, self.config.settings.ocr_enabled
-            ),
+            recognizer=recognizer,
             input_ctrl=self.input_ctrl,
             navigator=navigator,
             handler=self.handler,

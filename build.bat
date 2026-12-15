@@ -35,7 +35,7 @@ if not defined PY (
 echo     使用解释器：%PY%
 
 echo [2/6] 检查依赖...
-%PY% -c "import PySide6, cv2, numpy, mss, win32api, PyInstaller, wx_ocr" 2>nul
+%PY% -c "import PySide6, cv2, numpy, mss, windows_capture, win32api, PyInstaller, wx_ocr; from importlib.metadata import version; assert version('windows-capture') == '2.0.1'" 2>nul
 if errorlevel 1 (
     echo [提示] 缺少依赖，正在安装 requirements.txt ...
     %PY% -m pip install -r requirements.txt
@@ -58,6 +58,7 @@ echo [4/6] 使用 PyInstaller 打包（窗口模式，单目录）...
     --name 自动副本助手 ^
     --paths source ^
     --hidden-import win32timezone ^
+    --hidden-import windows_capture.windows_capture ^
     --collect-all wx_ocr ^
     --collect-submodules google.protobuf ^
     --exclude-module PySide6.QtWebEngineCore ^

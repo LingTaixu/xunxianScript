@@ -25,6 +25,7 @@ class CombatScheduler:
         z_interval_ms: int,
         key_hold_ms: int,
         on_event: Callable[[str], None] | None = None,
+        can_press: Callable[[], bool] | None = None,
     ) -> None:
         self.input = input_ctrl
         self.tab_interval = max(50, tab_interval_ms) / 1000.0
@@ -34,6 +35,7 @@ class CombatScheduler:
         self.z_interval = max(20, z_interval_ms) / 1000.0
         self.key_hold_ms = max(0, key_hold_ms)
         self.on_event = on_event
+        self.can_press = can_press
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._counts = {"tab": 0, "skill": 0, "z": 0}
@@ -89,6 +91,8 @@ class CombatScheduler:
             self._stop.wait(0.005)
 
     def _press(self, key: str, label: str) -> None:
+        if self._stop.is_set() or (self.can_press is not None and not self.can_press()):
+            return
         try:
             self.input.press(key, self.key_hold_ms)
         except Exception as exc:  # 单个按键失败不应中断战斗
