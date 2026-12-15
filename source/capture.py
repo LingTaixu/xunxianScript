@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -90,7 +91,11 @@ class ScreenCapturer:
         if source != getattr(self._local, "source", ""):
             self._local.source = source
             if source == "MSS" and stream is not None:
-                _log.warning("视频帧过期、缺失或窗口尺寸变化，暂用本机 MSS 截图")
+                # 视频流会间歇性断帧，这里只在每分钟提示一次，避免刷满日志
+                warned = getattr(self._local, "warn_at", 0.0)
+                if time.monotonic() - warned >= 60.0:
+                    self._local.warn_at = time.monotonic()
+                    _log.warning("视频帧过期、缺失或窗口尺寸变化，暂用本机 MSS 截图")
             else:
                 _log.info("画面来源：%s，客户区 %dx%d", source, info.width, info.height)
         return CaptureResult(image, info.origin_x, info.origin_y, info.width, info.height, info, source)

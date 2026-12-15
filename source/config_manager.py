@@ -144,7 +144,11 @@ def default_assets() -> list[AssetConfig]:
             method="ocr", ocr_text="本场挑战完成", ocr_match="contains", ocr_fuzzy=0.9,
         ),
         AssetConfig("teleport", "传送界面特征", ["09_teleport.png"], timeout_ms=10000),
-        AssetConfig("vip", "桃源村【VIP】", ["10_vip.png"], click_wait_ms=500),
+        AssetConfig(
+            "vip", "桃源村【VIP】", ["10_vip.png"], click_wait_ms=500,
+            method="ocr", ocr_text="桃源村", ocr_match="contains", ocr_fuzzy=0.9,
+            threshold=0.72, grayscale=True, template_fallback=True,
+        ),
         AssetConfig("depart", "出发按钮", ["11_depart.png"], click_wait_ms=1500),
         AssetConfig("home", "桃源村地图特征", ["12_home.png"], timeout_ms=30000),
         AssetConfig("boss", "BOSS 目标框", ["boss名称.png"], threshold=0.8, timeout_ms=0),

@@ -240,9 +240,9 @@
       "images": [
         "10_vip.png"
       ],
-      "method": "template",
-      "threshold": 0.85,
-      "grayscale": false,
+      "method": "ocr",
+      "threshold": 0.72,
+      "grayscale": true,
       "roi": null,
       "offset_x": 0,
       "offset_y": 0,
@@ -251,9 +251,10 @@
       "interval_ms": 200,
       "timeout_ms": 10000,
       "max_retry": 3,
-      "ocr_text": "",
-      "ocr_match": "fuzzy",
-      "ocr_fuzzy": 0.75
+      "ocr_text": "桃源村",
+      "ocr_match": "contains",
+      "ocr_fuzzy": 0.9,
+      "template_fallback": true
     },
     {
       "key": "depart",
