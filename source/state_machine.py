@@ -34,9 +34,12 @@ from exception_handler import (
 from image_matcher import ImageMatcher, MatchResult
 from input_controller import InputController
 from navigation import Navigation
-from ocr_engine import AssetRecognizer
+from ocr_engine import AssetRecognizer, normalize_text
 
 _BOSS_LEVEL_RE = re.compile(r"(?:lv\.?\s*)?(\d{1,3})\s*[级級]", re.IGNORECASE)
+_FINISH_KEY = "100转证明"
+_FINISH_ABSENT_SAMPLES = 3  # 连续这么多次都没看到 BOSS 名字，才认为副本已结束
+_FINISH_DEAD_SAMPLES = 2  # 血条非绿也要连续确认两次，避免技能特效遮住血条时误判
 
 
 def _parse_boss_level(text: str) -> int | None:
@@ -164,18 +167,49 @@ class DungeonStateMachine:
         return Stage.OPEN_MENU, "未识别到已知界面，按从头开始"
 
     def _finish_confirmed(self, capture: CaptureResult) -> tuple[bool, str]:
-        """判定副本是否真的完成：出现完成文字，且 BOSS 已经不可打。
+        """判定副本是否真的完成：出现完成文字，且 BOSS 已经确实不可打。
 
-        聊天框会残留历史「您获得了物品：[100转证明]」，只靠文字会在战斗中
-        误判，所以必须同时确认 BOSS 血条不再是绿色。
+        两道闸门：
+        1. 完成文字必须严格包含「100转证明」，模糊匹配会把
+           「您获得物品:[1转证明]x3」误判成完成；
+        2. BOSS 必须“确认已死”（血条非绿连续两次，或连续三次都读不到名字），
+           仅仅“这一帧没读到 BOSS 名字”不算，否则 OCR 抖动就会提前收工。
         """
         result = self._match("finish", capture)
         if not result.found:
             return False, ""
-        alive, detail = self._boss_alive(capture, max_age=1.5)
-        if alive:
-            return False, f"FINISH_TEXT：识别到完成文字但 BOSS 仍可打（{detail}），忽略本次"
-        return True, f"已出现副本完成标志（{result.describe()}；{detail}）"
+        asset = self.ctx.config.get("finish")
+        key = normalize_text((asset.ocr_text if asset else "") or _FINISH_KEY)
+        matched = normalize_text(result.image_name)
+        if key and key not in matched:
+            return False, f"FINISH_TEXT：文字「{result.image_name}」不含「{key}」，忽略本次"
+
+        dead, detail = self._boss_finished(capture)
+        if not dead:
+            return False, f"FINISH_TEXT：识别到「{result.image_name}」但 BOSS 仍可打（{detail}），忽略本次"
+        return True, f"已出现副本完成标志（{result.image_name}；{detail}）"
+
+    def _boss_finished(self, capture: CaptureResult) -> tuple[bool, str]:
+        """判断 BOSS 是否已经彻底打完（用于“副本完成”这一步的唯一依据）。"""
+        absent = 0
+        dead_by_color = 0
+        detail = ""
+        for attempt in range(_FINISH_ABSENT_SAMPLES):
+            if attempt:
+                self._sleep(0.4)
+                capture = self._capture()
+            alive, found_level, detail = self._scan_boss(capture)
+            if alive:
+                return False, detail
+            if found_level:
+                dead_by_color += 1
+                if dead_by_color >= _FINISH_DEAD_SAMPLES:
+                    return True, detail
+                continue
+            absent += 1
+        if absent >= _FINISH_ABSENT_SAMPLES:
+            return True, f"连续 {_FINISH_ABSENT_SAMPLES} 次未见 BOSS 名字（{detail}），按已结束处理"
+        return False, f"BOSS 状态不稳定（{detail}），暂不判完成"
 
     def _boss_alive(self, capture: CaptureResult, max_age: float = 0.0) -> tuple[bool, str]:
         """判断是否已有可打的 BOSS：等级文字 1-100 + 名称下方血条为绿色。
@@ -187,37 +221,47 @@ class DungeonStateMachine:
         if max_age > 0 and now - cached_at <= max_age:
             return cached_alive, cached_detail
 
-        alive, detail = self._scan_boss(capture)
-        if not alive and "未识别到" in detail:
+        alive, found_level, detail = self._scan_boss(capture)
+        if not alive and not found_level:
             # 目标框刚出现/特效遮挡时可能漏读，隔一点时间再补两次
             for _ in range(2):
                 self._sleep(0.25)
                 capture = self._capture()
-                alive, detail = self._scan_boss(capture)
-                if alive or "未识别到" not in detail:
+                alive, found_level, detail = self._scan_boss(capture)
+                if alive or found_level:
                     break
         self._boss_cache = (time.monotonic(), alive, detail)
         return alive, detail
 
-    def _scan_boss(self, capture: CaptureResult) -> tuple[bool, str]:
+    def _scan_boss(self, capture: CaptureResult) -> tuple[bool, bool, str]:
+        """返回 (血条是否绿色、是否读到等级文字、说明)。
+
+        同时扫描所有候选文字：只要有一个等级文字对应绿色血条就视为可打，
+        避免第一个候选恰好是普通怪时把 BOSS 漏掉。
+        """
         try:
             items = self.ctx.recognizer.texts(capture.image)
         except Exception as exc:
             # OCR 不可用时退回参考模板（boss名称.png）兜底
             fallback = self._match("boss", capture)
             if fallback.found:
-                return True, f"OCR 不可用（{exc}），模板命中 BOSS 目标框"
-            return False, f"OCR 不可用（{exc}），且模板未命中"
+                return True, True, f"OCR 不可用（{exc}），模板命中 BOSS 目标框"
+            return False, False, f"OCR 不可用（{exc}），且模板未命中"
 
+        best: tuple[float, bool, str] | None = None
         for item in items:
-            level = _parse_boss_level(item.text)
-            if level is None:
+            if _parse_boss_level(item.text) is None:
                 continue
             ratio = self._green_ratio(capture.image, item)
             if ratio >= 0.25:
-                return True, f"识别到「{item.text}」，血条绿色占比 {ratio:.0%}"
-            return False, f"识别到「{item.text}」，血条绿色占比仅 {ratio:.0%}（未开始或已死亡）"
-        return False, "未识别到 1-100 级的 BOSS 名称"
+                return True, True, f"识别到「{item.text}」，血条绿色占比 {ratio:.0%}"
+            if best is None or ratio > best[0]:
+                best = (ratio, True, item.text)
+        if best is not None:
+            ratio, _found, text = best
+            return False, True, f"识别到「{text}」，血条绿色占比仅 {ratio:.0%}（未开始或已死亡）"
+        return False, False, "未识别到 1-100 级的 BOSS 名称"
+
 
     @staticmethod
     def _green_ratio(image, item) -> float:
@@ -529,6 +573,8 @@ class DungeonStateMachine:
             last = self.ctx.recognizer.match(capture.image, asset)
             if last.found:
                 if click and not self._can_input():
+                    # 窗口不在前台时不要空转截图/OCR，稍等再试
+                    self._sleep(0.2)
                     continue
                 self._log(f"识别到「{asset.name}」 {last.describe()}")
                 if click:
@@ -582,8 +628,15 @@ class DungeonStateMachine:
                 self._log("游戏窗口不在前台，已暂停键鼠操作，等待窗口激活")
             started = time.monotonic()
             deadline = started + 30.0
+            tried_focus = False
             while not window_manager.is_foreground(self.ctx.hwnd):
                 self._check_abort()
+                waited = time.monotonic() - started
+                if not tried_focus and waited >= 5.0:
+                    # 只是等的话可能一直等到超时，主动把游戏窗口拉到前台
+                    tried_focus = True
+                    self._log("游戏窗口 5 秒未回到前台，尝试自动激活窗口")
+                    window_manager.focus_window(self.ctx.hwnd)
                 if time.monotonic() >= deadline:
                     self._focus_wait += time.monotonic() - started
                     raise FocusLostError("游戏窗口长时间未激活")

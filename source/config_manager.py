@@ -139,7 +139,7 @@ def default_assets() -> list[AssetConfig]:
         ),
         AssetConfig(
             "finish", "副本完成标志", ["08_finish.png"], threshold=0.8, timeout_ms=0,
-            method="ocr", ocr_text="100转证明", ocr_match="fuzzy", ocr_fuzzy=0.75,
+            method="ocr", ocr_text="100转证明", ocr_match="contains", ocr_fuzzy=0.9,
         ),
         AssetConfig("teleport", "传送界面特征", ["09_teleport.png"], timeout_ms=10000),
         AssetConfig("vip", "桃源村【VIP】", ["10_vip.png"], click_wait_ms=500),

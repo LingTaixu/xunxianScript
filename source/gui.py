@@ -161,7 +161,7 @@ class MainWindow(QMainWindow):
         self.btn_pause = QPushButton("暂停 (F9)")
         self.btn_resume = QPushButton("继续 (F9)")
         self.btn_stop = QPushButton("停止 (F10)")
-        self.btn_emergency = QPushButton("紧急停止 (F12)")
+        self.btn_emergency = QPushButton("紧急停止 (F11)")
         self.btn_emergency.setStyleSheet("background-color:#c01c28; color:white; font-weight:bold;")
         for button in (
             self.btn_start,
