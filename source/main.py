@@ -13,10 +13,78 @@ enable_dpi_awareness()
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from app_paths import ROOT, ensure_dirs  # noqa: E402
+from app_paths import LOGS_DIR, ROOT, ensure_dirs  # noqa: E402
 from config_manager import AppConfig  # noqa: E402
 from gui import MainWindow  # noqa: E402
 from logger import get_logger, setup_logging  # noqa: E402
+
+
+def install_crash_logging(logger) -> None:
+    """把未捕获异常和原生崩溃写入 logs/fatal.log。
+
+    窗口模式下没有控制台，异常直接退出时看不到任何提示，这里统一落盘。
+    """
+    import faulthandler
+    import threading
+    import traceback
+
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    fatal = open(LOGS_DIR / "fatal.log", "a", encoding="utf-8", buffering=1)
+    faulthandler.enable(file=fatal, all_threads=True)
+    # faulthandler.register() 只在 Unix 上存在，Windows 下跳过即可
+    if hasattr(faulthandler, "register"):
+        try:
+            faulthandler.register(3, file=fatal, all_threads=True)
+        except (ValueError, OSError):
+            pass
+
+    def hook(exc_type, exc_value, exc_tb) -> None:
+        text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+        logger.error("未捕获异常：\n%s", text)
+        fatal.write(text)
+        fatal.flush()
+
+    def thread_hook(args) -> None:
+        text = "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback))
+        logger.error("线程 %s 未捕获异常：\n%s", getattr(args.thread, "name", "?"), text)
+        fatal.write(f"[thread {getattr(args.thread, 'name', '?')}]\n{text}")
+        fatal.flush()
+
+    sys.excepthook = hook
+    threading.excepthook = thread_hook
+
+
+def video_selftest() -> int:
+    """命令行自检：验证本地视频流采集是否可用（--video-selftest）。"""
+    import time
+
+    import window_manager
+    from capture import client_image
+    from video_stream import VideoStream
+
+    ensure_dirs()
+    logger = setup_logging()
+    logger.info("===== 视频流自检开始 =====")
+    info = window_manager.guess_game_window()
+    if info is None:
+        logger.error("未找到候选窗口")
+        return 2
+    logger.info("目标窗口：%s（客户区 %dx%d）", info.label(), info.width, info.height)
+    stream = VideoStream(info.hwnd)
+    logger.info("视频流已启动")
+    for _ in range(10):
+        time.sleep(0.2)
+        frame = stream.latest()
+        if frame is not None:
+            image = client_image(frame, info)
+            logger.info("取到帧 %s，裁剪后 %s", frame.shape,
+                        None if image is None else image.shape)
+            stream.close()
+            logger.info("===== 视频流自检通过 =====")
+            return 0
+    stream.close()
+    logger.error("===== 视频流自检失败：1 秒内没有帧 =====")
+    return 3
 
 
 def ocr_selftest() -> int:
@@ -60,8 +128,14 @@ def main() -> int:
     ensure_dirs()
     if "--ocr-selftest" in sys.argv:
         return ocr_selftest()
+    if "--video-selftest" in sys.argv:
+        return video_selftest()
 
     logger = setup_logging()
+    try:
+        install_crash_logging(logger)
+    except Exception as exc:  # 诊断代码自身不能影响启动
+        logger.warning("崩溃日志初始化失败：%s", exc)
     logger.info("========== 寻仙自动副本助手启动 ==========")
     logger.info("程序目录：%s", ROOT)
 
