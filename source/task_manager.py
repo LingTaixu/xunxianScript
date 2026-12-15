@@ -14,7 +14,7 @@ from typing import Callable
 
 from capture import ScreenCapturer
 from config_manager import AppConfig
-from exception_handler import AbortRequested, ErrorAction, ExceptionHandler
+from exception_handler import AbortRequested, ErrorAction, ExceptionHandler, RoundAbandoned
 from image_matcher import ImageMatcher
 from input_controller import InputController
 from navigation import Navigation
@@ -230,6 +230,11 @@ class TaskRunner:
             except AbortRequested:
                 self.logger.info("任务已停止")
                 break
+            except RoundAbandoned as exc:
+                # 自己放弃了这一轮（例如长时间锁不到怪），但人已经回到桃源村，继续下一轮
+                self.stats.fail += 1
+                self.logger.warning("第 %d 轮放弃：%s", round_no, exc)
+                self._status("本轮放弃，继续下一轮")
             except Exception as exc:  # 未恢复的异常，直接结束任务
                 self.stats.fail += 1
                 self.logger.error("第 %d 轮失败，任务停止：%s", round_no, exc)
@@ -276,6 +281,8 @@ class TaskRunner:
                 self._fsm.run_round(start)
                 return
             except AbortRequested:
+                raise
+            except RoundAbandoned:
                 raise
             except Exception as exc:
                 action, reason = self.handler.handle(

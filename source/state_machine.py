@@ -28,6 +28,7 @@ from exception_handler import (
     AssetMissingError,
     ExceptionHandler,
     FocusLostError,
+    RoundAbandoned,
     StepTimeoutError,
     WindowLostError,
 )
@@ -39,6 +40,11 @@ from ocr_engine import AssetRecognizer, normalize_text
 _BOSS_LEVEL_RE = re.compile(r"(?:lv\.?\s*)?(\d{1,3})\s*[级級]", re.IGNORECASE)
 # 目标框上显示的是「100转BOSS」这种写法（没有“级”字），同样要能认出是 BOSS
 _BOSS_TURN_RE = re.compile(r"(\d{1,3})\s*转\s*boss", re.IGNORECASE)
+
+# 战斗目标看门狗：每隔一段时间确认一次有没有锁定到怪，锁不到就先自救，救不回来就离开副本
+_BOSS_PROBE_SECONDS = 10.0
+_NO_TARGET_ALARM_SECONDS = 60.0
+_NO_TARGET_RECOVERIES = 3
 
 
 def _parse_boss_level(text: str) -> int | None:
@@ -447,6 +453,11 @@ class DungeonStateMachine:
         combat.start()
         battle_started = time.monotonic()
         min_finish_seconds = 15.0  # 刚开挑战不可能秒完成，防止聊天残留文字导致提前结束
+        # 战斗中只会一直按技能，一旦 Tab 锁不到怪就会一直对着空气输出（实测出现过
+        # 连续一小时没打死任何东西、只能等超时），所以这里定期确认目标还在不在
+        target_seen_at = battle_started
+        last_probe = 0.0
+        recoveries = 0
         try:
             while True:
                 if self.ctx.pause_event.is_set():
@@ -455,9 +466,12 @@ class DungeonStateMachine:
                     self._check_abort()
                     self._log("战斗已继续")
                     combat.start()
+                    target_seen_at = time.monotonic()
+                    last_probe = 0.0
                 self._check_abort()
                 capture = self._capture()
-                if time.monotonic() - battle_started >= min_finish_seconds:
+                now = time.monotonic()
+                if now - battle_started >= min_finish_seconds:
                     finish, detail = self._finish_confirmed(capture)
                     if finish:
                         self._log(f"检测到副本完成标志：{detail}")
@@ -467,6 +481,35 @@ class DungeonStateMachine:
                             f"技能 {combat.counts['skill']} 次，Z {combat.counts['z']} 次"
                         )
                         return
+                if now - last_probe >= _BOSS_PROBE_SECONDS:
+                    last_probe = now
+                    _alive, has_target, detail = self._scan_boss(capture)
+                    if has_target:
+                        if recoveries:
+                            self._log(f"重新锁定目标（{detail}），继续战斗")
+                        target_seen_at = now
+                        recoveries = 0
+                    elif now - target_seen_at >= _NO_TARGET_ALARM_SECONDS:
+                        if recoveries >= _NO_TARGET_RECOVERIES:
+                            self._log(
+                                f"连续 {_NO_TARGET_ALARM_SECONDS:.0f} 秒锁不到怪，"
+                                f"自救 {recoveries} 次无效，判定本轮打不动，先离开副本（{detail}）"
+                            )
+                            combat.stop()
+                            self._leave_dungeon()
+                            raise RoundAbandoned(
+                                f"锁不到怪（{detail}），已按 0 回桃源村，准备下一轮"
+                            )
+                        recoveries += 1
+                        target_seen_at = now
+                        self._log(
+                            f"持续 {_NO_TARGET_ALARM_SECONDS:.0f} 秒锁不到怪（{detail}），"
+                            f"第 {recoveries}/{_NO_TARGET_RECOVERIES} 次自救：重新点击刷怪点并补按 Tab"
+                        )
+                        self._click_point(self._settings.combat_click_point or {}, "刷怪点")
+                        for _ in range(3):
+                            self.ctx.input_ctrl.press("tab", self._settings.key_hold_ms)
+                            self._sleep(0.2)
                 if time.monotonic() >= deadline:
                     raise StepTimeoutError(
                         f"战斗超时（{settings.battle_timeout_ms / 1000:.0f} 秒）"
@@ -475,6 +518,13 @@ class DungeonStateMachine:
         finally:
             combat.stop()
             self.ctx.input_ctrl.release_all()
+
+    def _leave_dungeon(self) -> None:
+        """按正常流程离开副本回桃源村（按 0 -> 选桃源村 -> 出发 -> 确认回村）。"""
+        self._stage_teleport()
+        self._stage_select_vip()
+        self._stage_depart()
+        self._stage_wait_home()
 
     def _stage_teleport(self) -> None:
         self._set_stage(Stage.TELEPORT)

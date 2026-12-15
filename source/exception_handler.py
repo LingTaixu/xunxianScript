@@ -43,6 +43,10 @@ class FocusLostError(BotError):
     """游戏窗口不在前台。"""
 
 
+class RoundAbandoned(BotError):
+    """本轮无法继续（例如长时间锁不到怪），已离开副本，任务继续下一轮。"""
+
+
 class ErrorAction(Enum):
     RETRY = "retry"
     STOP = "stop"
