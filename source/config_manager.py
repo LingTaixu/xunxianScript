@@ -38,6 +38,7 @@ class AssetConfig:
     ocr_text: str = ""  # OCR 目标文字
     ocr_match: str = "fuzzy"  # contains / equals / regex / fuzzy
     ocr_fuzzy: float = 0.75
+    template_fallback: bool = False  # OCR 没命中时，是否再用 images 里的模板兜底匹配
 
     @property
     def existing_images(self) -> list[str]:
@@ -126,8 +127,9 @@ def default_assets() -> list[AssetConfig]:
         AssetConfig("enter", "进入按钮", ["03_enter.png"], click_wait_ms=1500),
         AssetConfig("map", "副本地图特征", ["04_map.png"], timeout_ms=30000),
         AssetConfig(
-            "npc", "封魔台挑战仙官", ["05_npc_ref.png"], offset_y=40, timeout_ms=60000,
+            "npc", "封魔台挑战仙官", ["05_npc_name.png"], offset_y=40, timeout_ms=60000,
             method="ocr", ocr_text="魔台|挑战仙|挑战官", ocr_match="contains", ocr_fuzzy=0.7,
+            threshold=0.72, grayscale=True, template_fallback=True,
         ),
         AssetConfig(
             "start", "全部就绪，开启挑战", ["06_start.png"], click_wait_ms=1200,
@@ -172,7 +174,7 @@ class AppConfig:
         stored = {item.get("key"): item for item in data.get("assets", []) or [] if isinstance(item, dict)}
         assets: list[AssetConfig] = []
         # 旧配置文件缺少新增字段时，用默认素材的取值补齐（例如识别方式与 OCR 文字）
-        migrate_fields = ("method", "ocr_text", "ocr_match", "ocr_fuzzy")
+        migrate_fields = ("method", "ocr_text", "ocr_match", "ocr_fuzzy", "template_fallback")
         for default in default_assets():
             merged = stored.get(default.key)
             if not merged:

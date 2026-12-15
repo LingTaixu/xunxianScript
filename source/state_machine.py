@@ -370,6 +370,8 @@ class DungeonStateMachine:
             except StepTimeoutError:
                 continue
 
+        # 补偿都无效时先存一张现场图（避免后面 30 秒等待被打断后没有证据）
+        self._snapshot("miss")
         # 补偿都无效时回到原始坐标做一次完整等待，覆盖“角色走得很慢”的情况
         self._log(
             f"补偿点击后仍未识别到「{asset.name}」，回到原坐标等待 "

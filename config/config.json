@@ -132,11 +132,11 @@
       "key": "npc",
       "name": "封魔台挑战仙官",
       "images": [
-        "05_npc_ref.png"
+        "05_npc_name.png"
       ],
       "method": "ocr",
-      "threshold": 0.85,
-      "grayscale": false,
+      "threshold": 0.72,
+      "grayscale": true,
       "roi": null,
       "offset_x": 0,
       "offset_y": 40,
@@ -147,7 +147,8 @@
       "max_retry": 3,
       "ocr_text": "魔台|挑战仙|挑战官",
       "ocr_match": "contains",
-      "ocr_fuzzy": 0.7
+      "ocr_fuzzy": 0.7,
+      "template_fallback": true
     },
     {
       "key": "start",

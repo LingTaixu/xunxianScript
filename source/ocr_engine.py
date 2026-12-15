@@ -502,7 +502,17 @@ class AssetRecognizer:
 
     def match(self, image: np.ndarray, asset: AssetConfig) -> MatchResult:
         if asset.method == "ocr" and self.ocr_enabled:
-            return self.match_ocr(image, asset)
+            result = self.match_ocr(image, asset)
+            # 文字读不准时，用素材图做模板兜底（NPC 名字是白色小字，实测
+            # OCR 会把「封魔台挑战仙官」读成「过魔台挑战们」，模板匹配更稳）
+            if not result.found and asset.template_fallback and asset.existing_images:
+                if self.matcher is not None:
+                    fallback = self.matcher.match(image, asset)
+                    if fallback.found:
+                        fallback.message = f"OCR 未命中，模板兜底命中（{fallback.describe()}）"
+                        fallback.elapsed_ms += result.elapsed_ms
+                        return fallback
+            return result
         return self.matcher.match(image, asset)
 
     def texts(self, image: np.ndarray, roi: list[int] | None = None) -> list[OcrItem]:
