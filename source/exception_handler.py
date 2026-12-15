@@ -15,7 +15,7 @@ from enum import Enum
 from pathlib import Path
 
 from app_paths import SCREENSHOTS_DIR
-from capture import CaptureError, ScreenCapturer, save_image
+from capture import CaptureError, ScreenCapturer, prune_screenshots, save_image
 from input_controller import InputController
 
 
@@ -77,6 +77,7 @@ class ExceptionHandler:
         try:
             save_image(capture.image, path)
             self.log.info("异常截图已保存：%s", path)
+            prune_screenshots(20)  # 只保留最近 20 张
             return path
         except Exception as exc:
             self.log.warning("异常截图保存失败：%s", exc)

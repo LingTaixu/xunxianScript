@@ -20,7 +20,7 @@ from typing import Callable
 
 import window_manager
 from app_paths import SCREENSHOTS_DIR
-from capture import CaptureResult, ScreenCapturer, save_image
+from capture import CaptureResult, ScreenCapturer, prune_screenshots, save_image
 from combat import CombatScheduler
 from config_manager import AppConfig, AssetConfig
 from exception_handler import (
@@ -331,6 +331,7 @@ class DungeonStateMachine:
         try:
             save_image(capture.image, path)
             self._log(f"诊断截图已保存：screenshots\\{path.name}")
+            prune_screenshots(20)  # 只保留最近 20 张，避免目录越积越大
         except Exception as exc:
             self._log(f"诊断截图保存失败：{exc}")
         try:
