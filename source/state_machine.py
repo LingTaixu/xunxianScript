@@ -45,9 +45,17 @@ _FINISH_DEAD_SAMPLES = 2  # 血条非绿也要连续确认两次，避免技能�
 
 
 def _parse_boss_level(text: str) -> int | None:
-    """从「96级BOSS」「100转BOSS」这类文字里取出等级，超出 1-100 视为不是目标框。"""
+    """从「96级BOSS」「100转BOSS」这类文字里取出等级，超出 1-100 视为不是目标框。
+
+    目标框上的文字很短（整段就是「100转BOSS」），而聊天/公告里常出现
+    「XXX击败47转BOSS，获得…」这种长句；如果不加长度限制，就会把别人击杀
+    公告误判成自己的目标框，进而以为 BOSS 已死而提前回城。
+    """
+    normalized = normalize_text(text)
+    if not normalized or len(normalized) > 10:
+        return None
     for pattern in (_BOSS_LEVEL_RE, _BOSS_TURN_RE):
-        match = pattern.search(text or "")
+        match = pattern.match(normalized)  # 必须从第一个字开始，避免句中命中
         if not match:
             continue
         level = int(match.group(1))
